@@ -25,7 +25,7 @@ async function revealControls(page, width) {
     finally { await session.detach() }
   }
 }
-async function app(width, work, { preferences = {}, launch = '', feed = { configured: true, update: null, notification: null }, deferFeed = false, official = false } = {}) {
+async function app(width, work, { preferences = {}, launch = '', feed = { configured: true, update: null, notification: null }, deferFeed = false, official = false, installed = false } = {}) {
   const mobile = width < 1000
   const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: mobile,
     userAgent: mobile ? 'Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/145.0.0.0 Safari/537.36' : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/145.0.0.0 Safari/537.36' })
@@ -35,7 +35,7 @@ async function app(width, work, { preferences = {}, launch = '', feed = { config
     if (mobile) await page.addInitScript(mockAndroidShell)
     const appFixtures = structuredClone(fixtures)
     if (official) appFixtures[1].manifest.tools[0].id = 'boxoffice.live'
-    await page.addInitScript(({ fixtures, tools, preferences, launch, feed, deferFeed }) => {
+    await page.addInitScript(({ fixtures, tools, preferences, launch, feed, deferFeed, installed }) => {
       window.isTauri = true; window.nativeFullscreen = false; window.nativeFullscreenCalls = []
       if (!sessionStorage.getItem('presentation-seeded')) {
         for (const [key, value] of Object.entries(preferences)) localStorage.setItem(key, value)
@@ -51,6 +51,11 @@ async function app(width, work, { preferences = {}, launch = '', feed = { config
         if (command === 'list_tools') return structuredClone(tools)
         if (command === 'take_shortcut_launch') { const hint = window.shortcutHint; window.shortcutHint = ''; return hint }
         if (command === 'get_module_details') return structuredClone(fixtures.find(item => item.manifest.module_id === args.moduleId))
+        if (command === 'list_modules' && installed) return fixtures.map(({ manifest }) => ({
+          module_id: manifest.module_id, version: manifest.version, name: manifest.name['zh-CN'],
+          tools: manifest.tools.map(tool => tool.name['zh-CN']), tool_ids: manifest.tools.map(tool => tool.id),
+          categories: manifest.tools.map(tool => tool.category), network_hosts: [], builtin: false, modified: false,
+        }))
         if (command === 'install_module_draft') { window.installedManifest = structuredClone(args.manifest); return { module_id: args.manifest.module_id } }
         if (command === 'load_tool_storage') return '{}'
         if (command === 'web_file_transport') return 'http://127.0.0.1:12345/0123456789abcdef0123456789abcdef'
@@ -64,7 +69,7 @@ async function app(width, work, { preferences = {}, launch = '', feed = { config
         if (command === 'desktop_close_behavior') return 'tray'; if (command === 'desktop_autostart_enabled') return false
         return ['list_favorites', 'list_recent_tools', 'list_modules', 'list_websites', 'list_custom_tools'].includes(command) ? [] : null
       } }
-    }, { fixtures: appFixtures, tools: appFixtures.map(fullscreenDescriptor), preferences, launch, feed, deferFeed })
+    }, { fixtures: appFixtures, tools: appFixtures.map(fullscreenDescriptor), preferences, launch, feed, deferFeed, installed })
     await page.goto(`http://127.0.0.1:${server.address().port}`)
     const nav = async name => { await page.locator('.nav-button').filter({ hasText: name }).evaluate(button => button.click()) }
     const open = async (normal = false) => {
@@ -231,6 +236,27 @@ try {
       assert.equal(await frame().locator('html').evaluate(() => window.mountCount), 1)
     }))
   }
+  for (const width of [390, 800]) {
+    await test(`mobile exit controls stay at the viewport top with retained cutout insets at ${width}px`, async () => app(width, async ({ page, open, full, ordinary }) => {
+      const cutoutRight = width === 800 ? 28 : 0
+      await page.evaluate(right => {
+        document.documentElement.style.setProperty('--system-cutout-top','36px')
+        document.documentElement.style.setProperty('--system-cutout-right',right+'px')
+      }, cutoutRight)
+      await open(); await full()
+      const panel = await page.locator('.web-tool-fullscreen-controls').boundingBox()
+      assert(Math.abs(panel.y - 12) < 1, JSON.stringify(panel))
+      assert(Math.abs(width - panel.x - panel.width - cutoutRight - 12) < 1, JSON.stringify(panel))
+      await page.screenshot({ path:path.join(shots,`mobile-top-inset-${width}.png`) })
+      // Refreshing system insets or revealing the hidden controls keeps the anchor.
+      await page.evaluate(() => document.documentElement.style.setProperty('--system-cutout-top','48px'))
+      await page.waitForFunction(() => !!document.querySelector('.fullscreen-controls-hidden'))
+      await revealControls(page,width)
+      assert(Math.abs((await page.locator('.web-tool-fullscreen-controls').boundingBox()).y - 12) < 1)
+      await page.getByRole('button',{name:'退出工具全屏'}).tap(); await ordinary()
+      assert.equal(await page.locator('.web-tool-fullscreen-controls').count(),0)
+    }))
+  }
   await test('mobile Back exits fullscreen first; only a right-edge swipe exits, normal swipes and input edits do not', async () => app(390, async ({ page, open, full, ordinary, frame }) => {
     await open(); await full()
     const touch = async (x, dx, target = '#surface') => frame().locator(target).evaluate((node, { x, dx }) => {
@@ -329,7 +355,155 @@ try {
     await page.locator('.toast').filter({ hasText: '无法进入系统全屏' }).waitFor()
     assert.equal(await page.frameLocator('.web-tool-frame').locator('#advance').isVisible(), true)
   }))
-  await test('creator persists the default display choice, keeps previews ordinary, and exports the native manifest flag', async () => app(390, async ({ page, nav }) => {
+  for (const width of [1280, 390]) {
+    await test(`creator refreshes in the wide layout and enters fullscreen without reloading at ${width}px`, async () => app(width, async ({ page, nav, full, ordinary, frame, mobile }) => {
+      await nav('工具管理')
+      await page.getByRole('button', { name: '打开工具工作台', exact: true }).click()
+      await page.locator('#studio-tab-create').click()
+      const desktopHeading = page.locator('.studio-create-heading')
+      if (!mobile) await desktopHeading.waitFor()
+      if (mobile) await page.locator('#studio-step-preview').click()
+      const sample = await page.locator('.tool-text-preview textarea').first().inputValue()
+      assert.match(sample, /^这是一段测试文本，用于验证工具的处理结果。/)
+      if (mobile) await page.locator('#studio-step-info').click()
+      await page.locator('[data-tool-kind=web]').click()
+      if (mobile) await page.locator('#studio-step-code').click()
+      const source = page.locator('#tool-source-editor')
+      await source.press('Control+Enter')
+      assert.equal(await page.locator('.web-tool-frame').count(), 0)
+      if (mobile) await page.locator('#studio-step-preview').click()
+
+      const preview = page.locator('.studio-create-preview')
+      const windowPreview = preview.getByRole('button', { name: '窗口预览', exact: true })
+      const fullscreenPreview = preview.getByRole('button', { name: '全屏预览', exact: true })
+      const ready = () => page.waitForFunction(() => document.querySelector('.studio-create-preview .web-tool-container')?.getAttribute('aria-busy') === 'false')
+      const [heading, windowButton, fullscreenButton] = await Promise.all([
+        preview.locator('.module-studio-preview-heading').boundingBox(), windowPreview.boundingBox(), fullscreenPreview.boundingBox(),
+      ])
+      assert.equal(await preview.locator('.module-studio-preview-heading .workspace-badge').textContent(), '仅用于预览')
+      assert(windowButton.y >= heading.y + heading.height)
+      assert(Math.abs(windowButton.y - fullscreenButton.y) < 1 && Math.abs(windowButton.width - fullscreenButton.width) < 1)
+      await windowPreview.click()
+      await ready()
+      assert.equal(await page.locator('#studio-panel-create').evaluate(node => node.classList.contains('studio-preview-wide')), true)
+      assert.equal(await desktopHeading.isVisible(), false)
+      const infoStep = page.locator('#studio-step-info')
+      const codeStep = page.locator('#studio-step-code')
+      const previewStep = page.locator('#studio-step-preview')
+      if (mobile) {
+        assert.equal(await page.locator('.studio-create-steps').isVisible(), true)
+        assert.equal(await infoStep.isDisabled(), true)
+        assert.equal(await codeStep.isDisabled(), true)
+        await infoStep.tap({ force: true })
+        await codeStep.tap({ force: true })
+        await previewStep.press('ArrowLeft')
+        assert.equal(await previewStep.getAttribute('aria-current'), 'step')
+        assert.equal(await preview.locator('iframe').isVisible(), true)
+      }
+      const closePreview = preview.getByRole('button', { name: '关闭预览', exact: true })
+      assert.equal(await preview.locator('.module-studio-preview-heading').getByRole('button', { name: '关闭预览', exact: true }).count(), 1)
+      assert.equal(await preview.locator('.workspace-badge').count(), 0)
+      await ordinary()
+      await frame().locator('#input').fill('即将刷新')
+      const originalFrame = await page.locator('.studio-create-preview iframe').elementHandle()
+      await preview.getByRole('button', { name: '刷新预览', exact: true }).click()
+      await ready()
+      assert.equal(await originalFrame.evaluate(node => node.isConnected), false)
+      assert.equal(await frame().locator('#input').inputValue(), '')
+      assert.equal(await page.locator('#studio-panel-create').evaluate(node => node.classList.contains('studio-preview-wide')), true)
+
+      await frame().locator('#input').fill('全屏期间保留')
+      const windowFrame = await page.locator('.studio-create-preview iframe').elementHandle()
+      await fullscreenPreview.click()
+      await full()
+      await page.waitForFunction(isMobile => isMobile
+        ? window.shellCalls.some(call => call.operation === 'setToolFullscreen' && call.value === true)
+        : window.nativeFullscreen === true, mobile)
+      if (mobile) assert.equal(await page.locator('.studio-create-actions').isVisible(), false)
+      await page.waitForFunction(() => {
+        const box = document.querySelector('.studio-create-preview .web-tool-frame')?.getBoundingClientRect()
+        return box && Math.abs(box.x) < 2 && Math.abs(box.y) < 2
+          && Math.abs(box.width - innerWidth) < 2 && Math.abs(box.height - (visualViewport?.height ?? innerHeight)) < 2
+      })
+      await frame().locator('#run').click()
+      assert.equal(await frame().locator('#output').textContent(), '全屏期间保留')
+      await page.getByRole('button', { name: '退出工具全屏' }).click()
+      await ordinary()
+      if (mobile) {
+        assert.equal(await page.locator('.studio-create-actions').isVisible(), true)
+        assert.equal(await infoStep.isDisabled(), true)
+        assert.equal(await codeStep.isDisabled(), true)
+      }
+      assert.equal(await windowFrame.evaluate(node => node.isConnected), true)
+      assert.equal(await frame().locator('#input').inputValue(), '全屏期间保留')
+      await closePreview.click()
+      assert.equal(await page.locator('.web-tool-frame').count(), 0)
+      assert.equal(await page.locator('#studio-panel-create').evaluate(node => node.classList.contains('studio-preview-wide')), false)
+      if (!mobile) assert.equal(await desktopHeading.isVisible(), true)
+      assert.equal(await preview.locator('.workspace-badge').textContent(), '仅用于预览')
+      if (mobile) {
+        assert.equal(await infoStep.isEnabled(), true)
+        assert.equal(await codeStep.isEnabled(), true)
+        await codeStep.click()
+        assert.equal(await source.isVisible(), true)
+        await previewStep.click()
+      }
+
+      await fullscreenPreview.click()
+      await full()
+      await frame().locator('#run').waitFor()
+      await page.evaluate(() => window.dispatchEvent(new Event('firefly:native-back')))
+      await ordinary()
+      assert.equal(await frame().locator('#run').isVisible(), true)
+      if (mobile) {
+        await page.evaluate(() => window.dispatchEvent(new Event('firefly:native-back')))
+        await preview.locator('iframe').waitFor({ state: 'detached' })
+        assert.equal(await infoStep.isEnabled(), true)
+        assert.equal(await codeStep.isEnabled(), true)
+      }
+    }))
+
+    await test(`installed source opens in a window and preserves inputs when switching fullscreen at ${width}px`, async () => app(width, async ({ page, nav, full, ordinary, frame, mobile }) => {
+      await nav('工具管理')
+      await page.getByRole('button', { name: '打开工具工作台', exact: true }).click()
+      await page.locator('#studio-tab-installed').click()
+      await page.getByRole('tab', { name: '导入/创建工具', exact: true }).click()
+      await page.locator('.module-studio-list-item').filter({ hasText: '全屏测试工具' }).click()
+      await page.getByRole('button', { name: '编辑源码', exact: true }).click()
+      const editor = page.locator('.installed-source-editor')
+      const originalSource = await editor.locator('#installed-tool-source').inputValue()
+      await editor.getByRole('button', { name: '预览网页工具', exact: true }).click()
+      const preview = editor.locator('.installed-web-preview')
+      const input = frame().locator('#state')
+      await input.waitFor()
+      await ordinary()
+      assert.equal(await page.locator('#studio-panel-installed').evaluate(node => node.classList.contains('studio-preview-wide')), true)
+      assert.equal(await editor.locator('#installed-tool-source').isVisible(), false)
+      const closePreview = preview.locator('.module-studio-preview-heading').getByRole('button', { name: '关闭预览', exact: true })
+      assert.equal(await closePreview.isVisible(), true)
+      assert.equal(await preview.locator('.workspace-badge').count(), 0)
+      await input.fill('源码预览保留输入')
+      const windowFrame = await preview.locator('iframe').elementHandle()
+      await preview.getByRole('button', { name: '全屏预览', exact: true }).click()
+      await full()
+      await page.waitForFunction(isMobile => isMobile
+        ? window.shellCalls.some(call => call.operation === 'setToolFullscreen' && call.value)
+        : window.nativeFullscreen === true, mobile)
+      await page.waitForFunction(() => {
+        const bounds = document.querySelector('.installed-web-preview iframe')?.getBoundingClientRect()
+        return bounds && Math.abs(bounds.x) < 2 && Math.abs(bounds.y) < 2
+          && Math.abs(bounds.width - innerWidth) < 2 && Math.abs(bounds.height - visualViewport.height) < 2
+      })
+      await page.getByRole('button', { name: '退出工具全屏' }).click()
+      await ordinary()
+      assert.equal(await windowFrame.evaluate(node => node.isConnected), true)
+      assert.equal(await input.inputValue(), '源码预览保留输入')
+      await closePreview.click()
+      await preview.waitFor({ state: 'hidden' })
+      assert.equal(await editor.locator('#installed-tool-source').inputValue(), originalSource)
+    }, { installed: true }))
+  }
+  await test('creator persists the default display choice, keeps window previews ordinary, and exports the native manifest flag', async () => app(390, async ({ page, nav }) => {
     await nav('工具管理'); await page.getByRole('button', { name: '打开工具工作台', exact: true }).click()
     await page.locator('#studio-tab-create').click()
     await page.locator('[data-tool-kind=web]').click()
@@ -339,7 +513,8 @@ try {
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('firefly.tool-creator.draft.v1'))?.draft.fullscreen === true)
     await page.locator('[data-tool-kind=text]').click(); await page.locator('[data-tool-kind=web]').click()
     assert.equal(await page.getByLabel('默认显示方式').inputValue(), 'true')
-    await page.getByRole('button', { name: '预览网页工具', exact: true }).click()
+    await page.locator('#studio-step-preview').click()
+    await page.getByRole('button', { name: '窗口预览', exact: true }).click()
     await page.locator('[aria-label="工具预览页面"] .web-tool-frame').waitFor()
     assert.equal(await page.locator('html').getAttribute('data-tool-fullscreen'), null)
     await page.waitForFunction(() => document.querySelector('[aria-label="工具预览页面"]')?.getAttribute('aria-busy') === 'false')

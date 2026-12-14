@@ -1,11 +1,15 @@
 import { createWebToolSession, type WebToolOptions } from './webToolRuntime'
 import { openToolStorage, clearToolPreviewStorage } from './webToolStorage'
+import type { DragDropEvent } from '@tauri-apps/api/webview'
 
 let activeFrame: HTMLIFrameElement | null = null
 let activeCleanup: (() => void) | null = null
 let activeRevision = 0
 let activeFileCancel: (() => boolean) | null = null
 let activePresentation: ((fullscreen: boolean) => void) | null = null
+let activeFileDrag: ((event: DragDropEvent) => boolean) | null = null
+
+export function forwardWebToolFileDrag(event: DragDropEvent): boolean { return activeFileDrag?.(event) ?? false }
 
 export function setWebToolFullscreen(fullscreen: boolean) { activePresentation?.(fullscreen) }
 
@@ -13,6 +17,7 @@ export function stopBrowserModule() {
   activeRevision++
   activeFileCancel = null
   activePresentation = null
+  activeFileDrag = null
   const cleanup = activeCleanup
   activeCleanup = null
   cleanup?.()
@@ -42,5 +47,6 @@ export async function mountWebTool(container: HTMLElement, options: WebToolOptio
   activeCleanup = session.dispose
   activeFileCancel = session.cancelFiles
   activePresentation = session.setFullscreen
+  activeFileDrag = session.dragFiles
   await session.ready
 }

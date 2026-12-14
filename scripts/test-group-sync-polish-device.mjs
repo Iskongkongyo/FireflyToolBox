@@ -47,7 +47,7 @@ async function installed(c) {
   await c.evaluate(() => document.getElementById('studio-library-module').click())
   await until(c, name => [...document.querySelectorAll('.module-studio-list-item')].some(button => button.textContent.includes(name)), modules.get(c).name)
   await c.evaluate(name => [...document.querySelectorAll('.module-studio-list-item')].find(button => button.textContent.includes(name)).click(), modules.get(c).name)
-  await until(c, () => !!document.querySelector('.module-studio-detail-tool .module-studio-tool-actions'))
+  await until(c, () => !!document.querySelector('.module-studio-tool-actions button, .studio-detail-mobile-actions .primary-button'))
 }
 async function syncPage(c) { await nav(c, '更多设置'); await until(c, () => !!document.querySelector('.settings-page')); await c.evaluate(() => [...document.querySelectorAll('.preference-option')].find(button => button.textContent.startsWith('设备同步')).click()); await until(c, () => !!document.querySelector('.device-sync')) }
 try {
@@ -86,16 +86,20 @@ try {
       assert.equal(await c.evaluate(() => !!document.querySelector('.home-categories > [data-group-id="home:other"], .home-categories > [data-group-id="source:自定义工具"]')), false)
       await capture(c, `groups-${index}.png`)
     })
-    await check(`${index ? 'Android' : 'Windows'}: installed-tool buttons align right and open/cancel-delete work`, async () => {
+    await check(`${index ? 'Android' : 'Windows'}: installed-tool actions stay reachable and open/cancel-delete work`, async () => {
       await installed(c)
-      const bounds = await c.evaluate(() => { const row = document.querySelector('.module-studio-detail-tool'), buttons = [...row.querySelectorAll('.module-studio-tool-actions button')]; return { row: row.getBoundingClientRect().toJSON(), buttons: buttons.map(button => button.getBoundingClientRect().toJSON()), overflow: document.documentElement.scrollWidth > innerWidth, mobile: innerWidth < 600 } })
-      assert(Math.abs(bounds.row.right - bounds.buttons.at(-1).right) < 2)
-      assert.equal(bounds.overflow, false); if (bounds.mobile) assert(bounds.buttons.every(button => button.height >= 44))
+      const bounds = await c.evaluate(() => {
+        const open = document.querySelector('.studio-detail-mobile-actions .primary-button, .module-studio-tool-actions button')
+        const danger = document.querySelector('.studio-danger-zone button, .studio-management .delete-action')
+        return { open: open.getBoundingClientRect().toJSON(), danger: danger.getBoundingClientRect().toJSON(), overflow: document.documentElement.scrollWidth > innerWidth }
+      })
+      assert(bounds.open.height >= 44 && bounds.danger.height >= 44)
+      assert.equal(bounds.overflow, false)
       await capture(c, `buttons-${index}.png`)
-      await tap(c, '.module-studio-tool-actions .delete-action'); await until(c, () => !!document.querySelector('.confirm-dialog[open]'))
+      await tap(c, '.studio-danger-zone .delete-action, .studio-management .delete-action'); await until(c, () => !!document.querySelector('.confirm-dialog[open]'))
       await c.evaluate(() => document.querySelector('.confirm-dialog .secondary-button').click())
       assert((await c.invoke('list_modules')).some(module => module.module_id === id))
-      await tap(c, '.module-studio-tool-actions button:first-child'); await until(c, () => !!document.querySelector('.web-tool-container iframe'))
+      await tap(c, '.studio-detail-mobile-actions .primary-button, .module-studio-tool-actions button:first-child'); await until(c, () => !!document.querySelector('.web-tool-container iframe'))
       await c.evaluate(() => window.dispatchEvent(new Event('firefly:native-back'))); await until(c, () => !!document.getElementById('studio-tab-installed'))
     })
   }

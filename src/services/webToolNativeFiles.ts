@@ -9,8 +9,11 @@ async function nativeInvoke<T>(command: string, args?: Parameters<typeof invoke>
 
 export const FILE_CHUNK_BYTES = 1024 * 1024
 type NativeFile = { id: string; name: string; mime_type: string; size: number; seekable: boolean }
+export type WebNativeFile = NativeFile & { url: string }
 export interface WebFileHost {
   readonly protocolSources?: readonly string[]
+  // Host-only entry point. Never dispatch sandbox-provided paths through request().
+  openDropped?(run: string, paths: readonly string[], signal: AbortSignal): Promise<WebNativeFile[]>
   begin(run: string, inputLimit: number, outputLimit: number): Promise<void>
   request(run: string, kind: string, data: Record<string, unknown>, signal: AbortSignal, progress: WebFileProgress): Promise<unknown>
   close(run: string): Promise<void>
@@ -55,8 +58,27 @@ export function encodeFileChunk(bytes: Uint8Array): { encoding: string; data: st
   return { encoding: 'base64', data: btoa(parts.join('')) }
 }
 
+async function openPaths(run: string, paths: readonly string[], signal: AbortSignal): Promise<WebNativeFile[]> {
+  ensureWebFileActive(signal)
+  if (paths.length > 64) throw new WebFileError('FILE_COUNT_LIMIT', '一次最多接收 64 个文件。')
+  const files: WebNativeFile[] = []
+  try {
+    for (const path of paths) {
+      ensureWebFileActive(signal)
+      const file = await nativeInvoke<NativeFile>('web_file_open', { run, path })
+      files.push({ ...file, url: file.seekable && file.size > 0 ? fileUrl(run, file.id, 'ff-file') : '' })
+      ensureWebFileActive(signal)
+    }
+    return files
+  } catch (error) {
+    for (const file of files) await nativeInvoke('web_file_close', { run, id: file.id }).catch(() => {})
+    throw error
+  }
+}
+
 export const nativeWebFiles: WebFileHost = {
   get protocolSources() { return transportUrl ? [`${transportUrl}/`] : [] },
+  openDropped: openPaths,
   async begin(run, inputLimit, outputLimit) {
     await initializeTransport()
     await nativeInvoke('web_file_begin_run', { run, inputLimit, outputLimit })
@@ -73,16 +95,7 @@ export const nativeWebFiles: WebFileHost = {
       ensureWebFileActive(signal)
       if (!selected) return []
       const paths = typeof selected === 'string' ? [selected] : selected
-      if (paths.length > 64) throw new WebFileError('FILE_COUNT_LIMIT', '一次最多选择 64 个文件。')
-      const files: (NativeFile & { url: string })[] = []
-      try {
-        for (const path of paths) {
-          const file = await nativeInvoke<NativeFile>('web_file_open', { run, path })
-          files.push({ ...file, url: file.seekable && file.size > 0 ? fileUrl(run, file.id, 'ff-file') : '' })
-          ensureWebFileActive(signal)
-        }
-        return files
-      } catch (error) { await Promise.allSettled(files.map(file => nativeInvoke('web_file_close', { run, id: file.id }))); throw error }
+      return openPaths(run, paths, signal)
     }
     if (kind === 'createWriter') {
       const id=await nativeInvoke<string>('web_file_create_writer', { run })

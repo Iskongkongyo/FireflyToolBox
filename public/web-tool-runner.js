@@ -198,7 +198,7 @@ window.addEventListener('message', async (event) => {
   try {
     runtime = window.FireflyWebToolRuntime(data.hook, runId, send, data.scriptBudgets)
     http = window.FireflyWebToolHttp(runId, send, runtime.signal)
-    assets = window.FireflyWebToolAssets(runId,send,runtime.signal,data.resources ?? [],data.filesAvailable,runtime.createWorker)
+    assets = window.FireflyWebToolAssets(runId,send,runtime.signal,data.resources ?? [],data.filesAvailable,runtime.createWorker,data.fileDropAvailable === true)
     tasks = window.FireflyWebToolTasks(runId,send,runtime.signal,assets.resources,runtime)
     storage = window.FireflyToolStorage(data.storage ?? {}, runId, send, runtime.signal)
     if (typeof data.html !== 'string' || typeof data.css !== 'string' || typeof data.script !== 'string') {

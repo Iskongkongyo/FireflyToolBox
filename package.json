@@ -26,6 +26,8 @@
     "test:web-tool-budget:device": "node scripts/test-web-tool-budget-device.mjs",
     "test:web-tool-budget-settings:device": "node scripts/test-web-tool-budget-settings-device.mjs",
     "test:web-tool-files:browser": "node --test scripts/test-web-tool-file-limits-browser.mjs",
+    "test:web-tool-drop:browser": "node --test scripts/test-web-tool-drop-browser.mjs",
+    "test:web-tool-drop:windows": "powershell.exe -NoProfile -NonInteractive -File scripts/test-web-tool-drop-windows.ps1",
     "test:web-tool-files:device": "node scripts/test-web-tool-file-limits-device.mjs",
     "test:web-tool-resources": "node scripts/test-web-tool-resources.mjs",
     "test:web-tool-services": "node --test scripts/test-web-tool-http.mjs scripts/test-web-tool-storage.mjs scripts/test-web-tool-concurrency.mjs",

@@ -119,7 +119,7 @@ try {
     await test(`create failures repeat as bottom messages and successful installation stays in the creator at ${width}px`, async () => app(width, async ({ page, nav }) => {
       await studio(page, nav, 'create'); await page.locator('#tool-creation-name').fill('创建反馈测试')
       await page.evaluate(() => window.failInstall = '安装失败回归消息')
-      const submit = page.locator('#studio-panel-create button[type="submit"]')
+      const submit = page.locator('button[type="submit"][form="studio-panel-create"]')
       await submit.click(); await bottomToast(page, '安装失败回归消息')
       await page.waitForTimeout(600); await bottomToast(page, '安装失败回归消息')
       await page.locator('.toast:popover-open').filter({ hasText: '安装失败回归消息' }).waitFor({ state: 'hidden', timeout: 5000 })
@@ -130,8 +130,31 @@ try {
       await page.screenshot({ path: path.join(shots, `create-feedback-${width}.png`) })
     }))
     await test(`installed metadata, source and export errors use bottom messages at ${width}px`, async () => app(width, async ({ page, nav }) => {
-      await studio(page, nav, 'installed'); await page.locator('#studio-library-module').click()
-      await page.locator('#studio-library-module-list button').first().click()
+      await studio(page, nav, 'installed')
+      if (width >= 1024) {
+        assert.equal(await page.locator('#studio-package-detail .studio-package-empty').evaluate(empty => {
+          const inner = empty.getBoundingClientRect()
+          const detail = empty.parentElement.getBoundingClientRect()
+          return Math.abs(inner.top - detail.top - (detail.bottom - inner.bottom)) < 2
+        }), true)
+        await page.keyboard.press('Control+k')
+        assert.equal(await page.locator('.search-page').count(), 0)
+        assert.equal(await page.evaluate(() => document.activeElement?.matches('.module-studio-library-search input')), false)
+        assert.equal(await page.locator('.module-studio-library-search kbd').count(), 0)
+      }
+      await page.locator('#studio-library-module').click()
+      if (width < 600) assert.equal(await page.locator('#studio-library-module-list .studio-filters button').evaluateAll(buttons =>
+        buttons.length === 4 && buttons.every(button => parseFloat(getComputedStyle(button).borderRadius) <= 8 && button.getBoundingClientRect().height <= 36)), true)
+      await page.locator('#studio-library-module-list .module-studio-list-item').first().click()
+      const detail = page.locator('.module-studio-detail-copy')
+      const [glyph, icon, title] = await Promise.all([
+        detail.locator('.module-studio-detail-glyph').boundingBox(),
+        detail.locator('.module-studio-detail-glyph > :is(svg, img)').boundingBox(),
+        detail.getByRole('heading').boundingBox(),
+      ])
+      assert.equal(glyph.width, width < 600 ? 56 : 68)
+      assert(Math.abs(glyph.y + glyph.height / 2 - title.y - title.height / 2) < 1)
+      assert(Math.abs(icon.y + icon.height / 2 - title.y - title.height / 2) < 1)
       await page.getByRole('button', { name: '修改信息', exact: true }).click()
       await page.evaluate(() => window.failInstall = '信息保存失败回归消息')
       await page.locator('.module-studio-metadata-form button[type="submit"]').click(); await bottomToast(page, '信息保存失败回归消息')
@@ -158,7 +181,7 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
     await page.screenshot({ path: path.join(shots, 'shortcut-390.png'), fullPage: true })
   }))
-  await test('draft persistence failures and recovery surface at the bottom without replacing the draft', async () => app(390, async ({ page, nav }) => {
+  await test('draft save failures show a toast and routine recovery updates the header without a duplicate toast', async () => app(390, async ({ page, nav }) => {
     await studio(page, nav, 'create'); await page.evaluate(() => window.failDraft = true)
     await page.locator('#tool-creation-name').fill('草稿存储失败测试')
     await bottomToast(page, '草稿暂未保存到本机')
@@ -166,7 +189,8 @@ try {
     assert.equal((await page.locator('.tool-draft-notice').textContent()).includes('失败'), false)
     await page.evaluate(() => window.failDraft = false)
     await page.locator('#tool-creation-name').fill('草稿恢复测试')
-    await bottomToast(page, '草稿已保存在本机')
+    await page.locator('.studio-template-heading .studio-mobile-draft').filter({ hasText: '草稿已自动保存' }).waitFor()
+    assert.equal(await page.locator('.toast').filter({ hasText: /草稿已自动保存|草稿已保存在本机/ }).count(), 0)
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('firefly.tool-creator.draft.v1')).draft.toolName), '草稿恢复测试')
     await page.reload(); await studio(page, nav, 'create')
     await bottomToast(page, '已恢复本机草稿')

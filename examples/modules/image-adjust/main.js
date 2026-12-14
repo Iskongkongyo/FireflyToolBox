@@ -1,4 +1,4 @@
-export function mount({ openFile, saveFile }) {
+export function mount({ openFile, saveFile, files, signal }) {
   const choose = document.querySelector('#choose')
   const save = document.querySelector('#save')
   const brightness = document.querySelector('#brightness')
@@ -13,6 +13,7 @@ export function mount({ openFile, saveFile }) {
 
   let originalPixels = null
   let renderPending = false
+  let busy = false
 
   function render() {
     if (!originalPixels) return
@@ -47,14 +48,15 @@ export function mount({ openFile, saveFile }) {
     })
   }
 
-  choose.addEventListener('click', async () => {
+  async function loadFile(file) {
+    if (busy) throw new Error('正在载入图片，请稍候。')
+    busy = true
     choose.disabled = true
-    status.textContent = '正在选择图片…'
     try {
-      const file = await openFile({ extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] })
-      if (!file) { status.textContent = '已取消选择。'; return }
+      if (file.blob.size > 8 * 1024 * 1024) throw new Error('图片最大支持 8 MiB。')
       if (!file.blob.type.startsWith('image/')) throw new Error('请选择 PNG、JPEG、WebP 或 GIF 图片。')
       const image = await decodeImage(file.blob)
+      if (signal?.aborted) return
       if (!image.naturalWidth || !image.naturalHeight || image.naturalWidth * image.naturalHeight > 16_000_000) {
         throw new Error('图片像素过大，最多支持 1600 万像素。')
       }
@@ -68,12 +70,33 @@ export function mount({ openFile, saveFile }) {
       save.disabled = false
       render()
       status.textContent = `已载入 ${file.name}，预览尺寸 ${canvas.width} × ${canvas.height}。`
+    } finally { busy = false; if (!signal?.aborted) choose.disabled = false }
+  }
+  choose.addEventListener('click', async () => {
+    choose.disabled = true
+    status.textContent = '正在选择图片…'
+    try {
+      const file = await openFile({ extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'], signal })
+      if (!file) { status.textContent = '已取消选择。'; return }
+      await loadFile(file)
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : '读取图片失败。'
     } finally {
-      choose.disabled = false
+      if (!signal?.aborted) choose.disabled = false
     }
   })
+
+  const dropZone = document.querySelector('.image-tool')
+  const dropHint = document.querySelector('#drop-hint')
+  if (dropHint) dropHint.hidden = !files?.supportsDrop
+  const unsubscribe = files?.supportsDrop ? files.onDrop(dropZone, async ([file]) => {
+    try { await loadFile({ name:file.name, blob:await file.blob({ maxBytes:8 * 1024 * 1024, signal }) }) }
+    finally { await file.close() }
+  }, {
+    extensions:['png','jpg','jpeg','webp','gif'], signal,
+    onDrag: active => dropZone.classList.toggle('file-drag-over',active),
+    onError: error => { status.textContent = error.message },
+  }) : () => {}
 
   brightness.addEventListener('input', scheduleRender)
   grayscale.addEventListener('change', scheduleRender)
@@ -91,4 +114,5 @@ export function mount({ openFile, saveFile }) {
       save.disabled = false
     }
   })
+  return unsubscribe
 }

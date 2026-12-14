@@ -1,6 +1,7 @@
 package firefly.toolbox
 
 import android.os.Bundle
+import android.os.SystemClock
 import android.content.Intent
 import android.net.Uri
 import android.view.View
@@ -19,10 +20,22 @@ class MainActivity : TauriActivity() {
   @Volatile private var bottomInsetDp = 0f
   @Volatile private var cutoutTopDp = 0f
   @Volatile private var cutoutRightDp = 0f
+  @Volatile private var keyboardBottomDp = 0f
+  private var keyboardDismissedAt = 0L
   private var appWebView: WebView? = null
   private var toolFullscreenBars: Triple<Boolean, Boolean, Int>? = null
   private val navigationBackCallback = object : OnBackPressedCallback(false) {
     override fun handleOnBackPressed() {
+      val ime = WindowInsetsCompat.Type.ime()
+      if (keyboardBottomDp > 0f || ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(ime) == true) {
+        WindowInsetsControllerCompat(window, window.decorView).hide(ime)
+        return
+      }
+      // An IME can report its hidden insets before this same Back reaches the activity.
+      if (keyboardDismissedAt != 0L && SystemClock.uptimeMillis() - keyboardDismissedAt < 250L) {
+        keyboardDismissedAt = 0L
+        return
+      }
       appWebView?.evaluateJavascript("window.dispatchEvent(new Event('firefly:native-back'))", null)
     }
   }
@@ -41,8 +54,11 @@ class MainActivity : TauriActivity() {
       bottomInsetDp = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom / density
       cutoutTopDp = (insets.displayCutout?.safeInsetTop ?: 0) / density
       cutoutRightDp = (insets.displayCutout?.safeInsetRight ?: 0) / density
+      val keyboardBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom / density
+      if (keyboardBottomDp > 0f && keyboardBottom == 0f) keyboardDismissedAt = SystemClock.uptimeMillis()
+      keyboardBottomDp = keyboardBottom
       appWebView?.evaluateJavascript(
-        "if(document.documentElement){document.documentElement.style.setProperty('--system-status-top','${topInsetDp}px');document.documentElement.style.setProperty('--system-navigation-bottom','${bottomInsetDp}px');document.documentElement.style.setProperty('--system-cutout-top','${cutoutTopDp}px');document.documentElement.style.setProperty('--system-cutout-right','${cutoutRightDp}px')}window.dispatchEvent(new CustomEvent('firefly:insets',{detail:{top:${topInsetDp},bottom:${bottomInsetDp},cutoutTop:${cutoutTopDp},cutoutRight:${cutoutRightDp}}}))",
+        "if(document.documentElement){document.documentElement.style.setProperty('--system-status-top','${topInsetDp}px');document.documentElement.style.setProperty('--system-navigation-bottom','${bottomInsetDp}px');document.documentElement.style.setProperty('--system-cutout-top','${cutoutTopDp}px');document.documentElement.style.setProperty('--system-cutout-right','${cutoutRightDp}px')}window.dispatchEvent(new CustomEvent('firefly:insets',{detail:{top:${topInsetDp},bottom:${bottomInsetDp},cutoutTop:${cutoutTopDp},cutoutRight:${cutoutRightDp},keyboardBottom:${keyboardBottomDp}}}))",
         null
       )
       insets
@@ -127,6 +143,7 @@ class MainActivity : TauriActivity() {
             setToolFullscreen(false)
             JSONObject().put("top", topInsetDp).put("bottom", bottomInsetDp)
               .put("cutoutTop", cutoutTopDp).put("cutoutRight", cutoutRightDp)
+              .put("keyboardBottom", keyboardBottomDp)
               .put("shortcutPending", ShortcutBridge.hasPendingLaunch())
           }
           "setToolFullscreen" -> {

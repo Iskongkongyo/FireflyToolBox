@@ -2,6 +2,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; padding: 24px; color: #244938; background: #f7faf6 url("{{asset:assets/dots.svg}}") repeat; font: 16px/1.5 system-ui, sans-serif; }
 .image-tool { width: 100%; min-width: 0; margin: 0; }
+.image-tool.file-drag-over { outline: 3px dashed var(--accent, #32775a); outline-offset: 8px; border-radius: 12px; }
 .heading { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
 .heading img { flex: none; }
 h1 { margin: 0; font-size: 28px; }

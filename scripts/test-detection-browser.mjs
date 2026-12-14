@@ -79,7 +79,7 @@ async function enableClipboard(page) {
   await page.getByRole('switch', { name: /^智能识别剪切板内容/ }).click()
 }
 async function foreground(page) { await page.evaluate(() => window.dispatchEvent(new Event('firefly:foreground'))) }
-async function detect(page) { await page.getByRole('button', { name: '识别内容', exact: true }).click() }
+async function detect(page) { await page.getByRole('button', { name: /^(识别内容|重新识别)$/ }).click() }
 
 try {
   await test('editing input discards an old response and lets a newer request complete independently', () => withApp(async page => {
@@ -257,7 +257,7 @@ try {
     assert.equal(await page.locator('.detection-page').count(), 0)
   }))
 
-  await test('clear and Ctrl+Enter support the complete standalone-page flow', () => withApp(async page => {
+  await test('clear and the recognition button support the standalone-page flow without a shortcut', () => withApp(async page => {
     await manual(page, '{"hello":"流萤百宝箱"}')
     await detect(page)
     await page.locator('.result-action').waitFor()
@@ -266,6 +266,9 @@ try {
     assert.equal(await page.locator('.result-action').count(), 0)
     await page.locator('#detect-input').fill('{"keyboard":1}')
     await page.locator('#detect-input').press('Control+Enter')
+    assert.equal(await page.evaluate(() => window.detections.length), 1)
+    assert.equal(await page.locator('.detection-input-info kbd').count(), 0)
+    await detect(page)
     await page.locator('.result-action').waitFor()
     await page.keyboard.press('Escape')
     assert.equal(await page.locator('.detection-page').count(), 0)
@@ -293,7 +296,7 @@ try {
     })
     await detect(page); await page.locator('.result-action').first().waitFor()
     assert.equal(await page.locator('.detection-result-card').count(), 1)
-    assert.equal(await page.locator('.detection-count').textContent(), '2 项操作')
+    assert.equal(await page.locator('.detection-count').textContent(), '1 种格式 · 2 项操作')
     await page.evaluate(() => {
       const previous = window.result
       window.result = () => [...previous(), { type_id: 'json', label: 'JSON', confidence: 1, actions: [{ tool_id: 'json.format', id: 'format', label: '格式化 JSON' }] }]
@@ -301,16 +304,43 @@ try {
     await detect(page)
     await page.waitForFunction(() => document.querySelectorAll('.result-action').length === 3)
     assert.equal(await page.locator('.detection-result-card').count(), 2)
-    assert.equal(await page.locator('.detection-count').textContent(), '3 项操作')
+    assert.equal(await page.locator('.detection-count').textContent(), '2 种格式 · 3 项操作')
   }))
 
   await test('recognition fits narrow viewports at larger text sizes', () => withApp(async page => {
     await manual(page, '{"mobile":1}'); await detect(page); await page.locator('.result-action').waitFor()
+    assert.equal(await page.locator('.detection-examples').count(), 0)
     await page.evaluate(() => document.documentElement.style.setProperty('--app-font-scale', '1.25'))
+    const clipboard = page.getByRole('switch', { name: '剪贴板自动识别' })
     for (const width of [320, 390, 640, 1280]) {
       await page.setViewportSize({ width, height: 900 })
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
       assert.equal(await page.locator('dialog[open]').count(), 0)
+      assert.equal(await clipboard.textContent(), '剪贴板自动识别：已关闭')
+      if (width === 1280) {
+        const [input, results] = await Promise.all([
+          page.locator('.detection-input-card').boundingBox(), page.locator('.detection-results').boundingBox(),
+        ])
+        assert(Math.abs(input.width - results.width) < 1 && Math.abs(input.height - results.height) < 1)
+        const [field, meter, capacity, submit] = await Promise.all([
+          page.locator('#detect-input').boundingBox(),
+          page.getByRole('progressbar', { name: '输入容量' }).boundingBox(),
+          page.locator('.detection-capacity').boundingBox(),
+          page.locator('.detection-submit-inline').boundingBox(),
+        ])
+        assert(Math.abs(field.x - meter.x) < 1 && meter.width > field.width / 2)
+        assert(Math.abs(submit.x - capacity.x - capacity.width - 12) < 1)
+      }
+      if (width < 600) {
+        assert((await clipboard.boundingBox()).height <= 36)
+        const [input, meter, size] = await Promise.all([
+          page.locator('#detect-input').boundingBox(),
+          page.getByRole('progressbar', { name: '输入容量' }).boundingBox(),
+          page.locator('.detection-capacity > span:last-child').boundingBox(),
+        ])
+        assert(Math.abs(input.x - meter.x) < 1)
+        assert(Math.abs(input.x + input.width - size.x - size.width) < 1)
+      }
       await page.waitForTimeout(250)
       await page.screenshot({ path: path.join(screenshots, `${width}.png`) })
     }

@@ -248,6 +248,7 @@ function wordDiff(left, right, eqTok) {
 
 export function mount(app) {
   const signal = app && app.signal;
+  const dropCleanups = [];
   const $ = sel => document.querySelector(sel);
 
   const root = $('#diff');
@@ -857,6 +858,7 @@ function looksBinary(bytes) {
     if (!file || !file.blob) return;
     if (file.blob.size > MAX_BYTES) toast('文件超过 4 MB，可能很卡，仍会尝试读取');
     const buf = await file.blob.arrayBuffer();
+    if (disposed || signal?.aborted) return;
     if (looksBinary(new Uint8Array(buf))) {
       toast('这看起来是二进制文件，结果可能没有意义');
     }
@@ -876,6 +878,17 @@ function looksBinary(bytes) {
 
   function bindDrop(el, side) {
     const mark = on => el.classList.toggle('dragover', on);
+    if (app.files?.supportsDrop) {
+      dropCleanups.push(app.files.onDrop(el, async ([file]) => {
+        if (disposed || busy) throw new Error('正在处理，请稍候再拖入文件。');
+        busy = true;
+        try {
+          const blob = await file.blob({ maxBytes: 32 * 1024 * 1024, signal });
+          await readFileInto(side, { name: file.name, blob });
+        } finally { busy = false; await file.close(); }
+      }, { signal, onDrag: mark, onError: error => toast('读取失败：' + error.message) }));
+      return;
+    }
     el.addEventListener('dragover', e => { e.preventDefault(); mark(true); });
     el.addEventListener('dragleave', () => mark(false));
     el.addEventListener('drop', e => {
@@ -1086,6 +1099,7 @@ function looksBinary(bytes) {
   const cleanup = () => {
     if (disposed) return;
     disposed = true;
+    dropCleanups.forEach(unsubscribe => unsubscribe());
     closeMerge(); clearMergeHistory();
     window.clearTimeout(statusTimer);
     document.removeEventListener('keydown', onKey);

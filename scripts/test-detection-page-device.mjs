@@ -45,18 +45,18 @@ try {
   })
   await check('ordinary text counts every native recommendation rather than just its content type', async () => {
     await client.evaluate(() => { const node = document.getElementById('detect-input'); node.value = 'ordinary words for recognition'; node.dispatchEvent(new Event('input', { bubbles: true })) })
-    await tap('.detection-input-actions .primary-button')
+    await tap(await client.evaluate(() => document.documentElement.dataset.appLayout === 'mobile' ? '.detection-mobile-actions button[type="submit"]' : '.detection-submit-inline'))
     await until(() => !!document.querySelector('.detection-result-card[data-type-id=text]'))
-    const counts = await client.evaluate(() => ({ actions: document.querySelectorAll('.detection-action').length, caption: document.querySelector('.detection-count').textContent }))
+    const counts = await client.evaluate(() => ({ types: document.querySelectorAll('.detection-result-card').length, actions: document.querySelectorAll('.detection-action').length, caption: document.querySelector('.detection-count').textContent }))
     assert(counts.actions > 1)
-    assert.equal(counts.caption, `${counts.actions} 项操作`)
+    assert.equal(counts.caption, `${counts.types} 种格式 · ${counts.actions} 项操作`)
     report.recommendationCount = counts.actions
     await capture('results.png')
   })
   const input = '  \n{"hello":"流萤百宝箱","keepWhitespace":true}\n  '
   await check('native recognition keeps complete input and opens a tool without running it', async () => {
     await client.evaluate(value => { const node = document.getElementById('detect-input'); node.value = value; node.dispatchEvent(new Event('input', { bubbles: true })) }, input)
-    await tap('.detection-input-actions .primary-button')
+    await tap(await client.evaluate(() => document.documentElement.dataset.appLayout === 'mobile' ? '.detection-mobile-actions button[type="submit"]' : '.detection-submit-inline'))
     await until(() => !!document.querySelector('[data-tool-id="json.format"][data-action-id=format]'))
     assert.equal(await client.evaluate(() => document.getElementById('detect-input').value), input)
     await tap('[data-tool-id="json.format"][data-action-id=format]')
@@ -69,12 +69,12 @@ try {
   })
   await check('oversized multibyte input shows a recoverable limit error', async () => {
     await client.evaluate(() => { const node = document.getElementById('detect-input'); node.value = '中'.repeat(350000); node.dispatchEvent(new Event('input', { bubbles: true })) })
-    await tap('.detection-input-actions .primary-button')
+    await tap(await client.evaluate(() => document.documentElement.dataset.appLayout === 'mobile' ? '.detection-mobile-actions button[type="submit"]' : '.detection-submit-inline'))
     await until(() => document.querySelector('.detection-message[role=alert]')?.textContent.includes('1 MiB'))
     assert.equal(await client.evaluate(() => document.getElementById('detect-input').value.length), 350000)
   })
   await check('clear removes the input and results; page and system Back restore the originating page', async () => {
-    await tap('.detection-card-heading .text-button')
+    await client.evaluate(() => [...document.querySelectorAll('.detection-card-heading button')].find(button => button.textContent.trim() === '清空').click())
     assert.equal(await client.evaluate(() => document.getElementById('detect-input').value), '')
     assert.equal(await client.evaluate(() => document.querySelectorAll('.detection-result-card').length), 0)
     await tap('.top-title .top-icon-button')

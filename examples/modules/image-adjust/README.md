@@ -2,6 +2,8 @@
 
 Manifest v7 网页工具，演示用户选文件、Canvas 预览处理和 PNG 保存。源码只用 HTML、CSS 和 JS，不需要额外依赖；继续使用 `openFile/saveFile` 小文件接口。
 
+支持拖放的 Windows 客户端还可将一张图片拖入工具区域，通过 `files.supportsDrop` 检测能力，使用 `files.onDrop()` 接收句柄，再交给与“选择图片”相同的加载函数。移动端与旧客户端保留点击选文件；拖入句柄在图片加载后关闭。
+
 ```powershell
 npm run module:bundle -- examples/modules/image-adjust
 ```

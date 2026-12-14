@@ -30,11 +30,15 @@ import AppIcon from './components/AppIcon.vue'
 import OfficialBoxOffice from './components/OfficialBoxOffice.vue'
 import { boxOfficeUrl, DESKTOP_BOX_OFFICE_URL, MOBILE_BOX_OFFICE_URL } from './services/officialBoxOffice'
 import InstalledToolSourceEditor from './components/InstalledToolSourceEditor.vue'
+import WebToolPreviewPanel from './components/WebToolPreviewPanel.vue'
 import DeviceSync from './components/DeviceSync.vue'
 import WebToolBudgetSettings from './components/WebToolBudgetSettings.vue'
 import ModuleImportPanel from './components/ModuleImportPanel.vue'
 import ToolAuthorSkillPage from './components/ToolAuthorSkillPage.vue'
 import SmartDetectionPage from './components/SmartDetectionPage.vue'
+import AutomationSteps from './components/AutomationSteps.vue'
+import AutomationTrial from './components/AutomationTrial.vue'
+import ToolDraftCode from './components/ToolDraftCode.vue'
 import RemoteMessages from './components/RemoteMessages.vue'
 import WebToolFullscreenControls from './components/WebToolFullscreenControls.vue'
 import ToolDownloadPage from './components/ToolDownloadPage.vue'
@@ -46,10 +50,10 @@ import StartupSplash from './components/StartupSplash.vue'
 import { readWallpaper, saveWallpaper, readStartupImage, saveStartupImage, removeStartupImage, STARTUP_ENABLED_KEY, startupSplashEnabled,
   readSidebarImage, saveSidebarImage, removeSidebarImage, SIDEBAR_ENABLED_KEY, SIDEBAR_IMAGE_RATIO, SIDEBAR_IMAGE_MAX_WIDTH, sidebarArtworkEnabled } from './services/wallpaper'
 import { normalizeModuleIcon, normalizeShortcutIcon } from './services/moduleIcon'
-import { cancelWebToolFileOperations, clearPreviewStorage, mountWebTool, setWebToolFullscreen, stopBrowserModule } from './services/browserModule'
+import { cancelWebToolFileOperations, clearPreviewStorage, forwardWebToolFileDrag, mountWebTool, setWebToolFullscreen, stopBrowserModule } from './services/browserModule'
 import { ensureWebFileActive, stoppedWebFileStatus, WebFileError, type WebFileProgress, type WebFileStatus } from './services/webToolFiles'
 import { TOOL_DRAFT_KEY, copyToolContent, emptyModuleDraft, readToolWorkspace, templateContent, textInputTypes, toolKind, toolTemplates,
-  type ModuleStudioDraft, type ToolContent, type ToolKind } from './services/toolDraft'
+  type ModuleScriptDraft, type ModuleStudioDraft, type ToolContent, type ToolKind } from './services/toolDraft'
 import { FAVORITE_GROUPS_KEY, FAVORITE_UNGROUPED, HOME_GROUPS_KEY, HOME_OTHER_GROUP, WEBSITE_GROUPS_KEY, WEBSITE_UNGROUPED,
   emptyFavoriteGroupSettings, emptyHomeGroupSettings, emptyWebsiteGroupSettings,
   parseFavoriteGroupSettings, parseHomeGroupSettings, parseWebsiteGroupSettings,
@@ -331,7 +335,12 @@ const fullscreenController = createToolFullscreenController(applyNativeToolFulls
   updateNativeBack()
   if (!enabled && fullscreenScroll) {
     const saved = fullscreenScroll; fullscreenScroll = null
-    void nextTick(() => { if (page.value === 'editor' && activeToolId.value === saved.tool && executionRevision === saved.revision) window.scrollTo({ left: saved.x, top: saved.y, behavior: 'instant' }) })
+    void nextTick(() => {
+      if ((page.value === 'editor' && activeToolId.value === saved.tool && executionRevision === saved.revision)
+        || (page.value === 'moduleStudio' && (studioPreviewWide.value || moduleSourcePreviewOpen.value))) {
+        window.scrollTo({ left: saved.x, top: saved.y, behavior: 'instant' })
+      }
+    })
   }
 }, notify)
 function leaveToolFullscreen() { pendingToolFullscreen = null; webToolPresentationPending.value = false; fullscreenController.set(false) }
@@ -455,8 +464,8 @@ const studioLibraryGroup = ref<'builtin' | 'module'>('builtin')
 const builtinToolFilter = ref('')
 const moduleToolFilter = ref('')
 const moduleStudioTabs: { id: ModuleStudioTab; label: string; icon: string }[] = [
-  { id: 'import', label: '导入工具', icon: 'module-code' },
-  { id: 'create', label: '创建工具', icon: 'module-text' },
+  { id: 'import', label: '导入工具包', icon: 'import' },
+  { id: 'create', label: '创建工具', icon: 'edit' },
   { id: 'installed', label: '已安装工具', icon: 'module-shapes' },
 ]
 const selectedStudioItem = ref<StudioItem | null>(null)
@@ -465,20 +474,53 @@ const moduleDetailsLoading = ref(false)
 const moduleMetadataEditing = ref(false)
 const moduleMetadataDraft = ref<ModuleMetadataDraft | null>(null)
 const moduleSourceEditing = ref(false)
+const moduleSourcePreviewOpen = ref(false)
+const installedSourceEditor = ref<InstanceType<typeof InstalledToolSourceEditor> | null>(null)
+const studioMobile = ref(isMobileLayout())
+const studioCompactWidth = window.matchMedia('(max-width: 899px)')
+const studioCompact = ref(studioMobile.value || studioCompactWidth.matches)
+const studioShowingDetail = ref(false)
+const studioDetailView = computed(() => page.value === 'moduleStudio' && moduleStudioTab.value === 'installed' && studioCompact.value && studioShowingDetail.value)
+let studioListScroll = 0
+let studioListButton: HTMLElement | null = null
+const studioFilter = ref('')
 const builtInStudioTools = computed(() => store.allTools.filter((tool) => tool.builtin))
+const studioToolsById = computed(() => new Map(store.allTools.map(tool => [tool.id, tool])))
+const studioModulesById = computed(() => new Map(modules.value.map(item => [item.module_id, item])))
+const importedStudioModules = computed(() => modules.value.filter(item => !item.builtin))
+const selectedStudioTool = computed(() => selectedModuleDetails.value?.manifest.tools.find(tool => studioToolsById.value.has(tool.id)))
+const studioCanEditFull = computed(() => {
+  const manifest = selectedModuleDetails.value?.manifest
+  return !!manifest && !selectedStudioModule.value?.builtin && manifest.tools.length === 1
+    && manifest.tools[0]?.actions.length === 1 && manifest.platforms.every(platform => platform === 'windows' || platform === 'android')
+})
+const studioModuleTool = (item: ModuleSummary) => studioToolsById.value.get(item.tool_ids?.[0] ?? '')
+const studioType = (tool?: ToolDescriptor) => tool?.ui_kind === 'web' || tool?.runtime === 'browser' ? '网页工具' : '文本处理'
+const studioFilters = [
+  { id: '', label: '全部' }, { id: 'text', label: '文本' }, { id: 'web', label: '网页' },
+  { id: 'network', label: '需联网' }, { id: 'modified', label: '已修改' },
+]
 const filteredBuiltInStudioTools = computed(() => {
   const query = builtinToolFilter.value.trim().toLocaleLowerCase()
-  return query ? builtInStudioTools.value.filter((tool) =>
-    [tool.name, tool.description, tool.category, tool.id, tool.module_id ?? '', ...tool.tags].some((value) => value.toLocaleLowerCase().includes(query)))
-    : builtInStudioTools.value
+  return builtInStudioTools.value.filter(tool =>
+    matchesStudioFilter(tool.module_id ? studioModulesById.value.get(tool.module_id) : undefined, [tool])
+    && (!query || [tool.name, tool.description, tool.category, tool.id, tool.module_id ?? '', ...tool.tags].some(value => value.toLocaleLowerCase().includes(query))))
 })
 const filteredStudioModules = computed(() => {
   const query = moduleToolFilter.value.trim().toLocaleLowerCase()
-  const imported = modules.value.filter((item) => !item.builtin)
-  return query ? imported.filter((item) =>
-    [item.name, item.module_id, ...item.tools, ...item.tool_ids, ...item.categories].some((value) => value.toLocaleLowerCase().includes(query)))
-    : imported
+  return importedStudioModules.value.filter(item =>
+    matchesStudioFilter(item, (item.tool_ids ?? []).flatMap(id => studioToolsById.value.get(id) ?? []))
+    && (!query || [item.name, item.module_id, ...item.tools, ...(item.tool_ids ?? []), ...item.categories].some(value => value.toLocaleLowerCase().includes(query))))
 })
+function matchesStudioFilter(item: ModuleSummary | undefined, tools: ToolDescriptor[]) {
+  switch (studioFilter.value) {
+    case 'modified': return !!item?.modified
+    case 'network': return !!item?.network_hosts?.length
+    case 'web': return tools.some(tool => studioType(tool) === '网页工具')
+    case 'text': return tools.some(tool => studioType(tool) === '文本处理')
+    default: return true
+  }
+}
 const selectedStudioModule = computed(() => modules.value.find((item) => item.module_id === selectedStudioItem.value?.id))
 let moduleDetailsRequest = 0
 watch(builtinToolFilter, () => {
@@ -507,9 +549,26 @@ const creatorModeContents = ref<Partial<Record<ToolKind, ToolContent>>>(savedToo
 const moduleCreationType = computed(() => toolKind(moduleDraft.value))
 const moduleAdvancedOpen = ref(false)
 const moduleTemplateId = ref('')
+type StudioCreateStep = 'info' | 'code' | 'preview'
+const studioCreateStep = ref<StudioCreateStep>('info')
+const studioCodeExpanded = ref(false)
+const studioCodeKeyboard = ref(false)
+const studioKeyboardActions = computed(() => page.value === 'moduleStudio' && moduleStudioTab.value === 'create'
+  && studioCreateStep.value === 'code' && studioCodeKeyboard.value && !studioCodeExpanded.value)
+const studioPreviewWide = ref(false)
+const studioCreateStepsLocked = computed(() => studioMobile.value && studioPreviewWide.value)
+const studioDraftSavedTime = ref('')
+const studioAutoSaveLabel = '草稿已自动保存'
+const studioCreateSteps: { id: StudioCreateStep; label: string }[] = [
+  { id: 'info', label: '信息' }, { id: 'code', label: '代码' }, { id: 'preview', label: '试运行' },
+]
 const moduleScriptIndex = ref(0)
 const moduleActiveScript = computed(() => moduleDraft.value.scripts[moduleScriptIndex.value] ?? moduleDraft.value.scripts[0])
 const moduleCreationTemplates = computed(() => toolTemplates.filter(template => template.kind === moduleCreationType.value))
+const studioTemplateIcons: Record<string, string> = {
+  'text-blank': 'module-file', 'text-clean': 'module-text', 'text-reverse': 'sync',
+  'web-blank': 'module-globe', 'web-request': 'module-link', 'web-image': 'module-image', 'web-notes': 'module-file',
+}
 const moduleDraftSaveNotice = ref(savedToolWorkspace ? '已恢复本机草稿。' : '')
 const moduleCreationName = computed({
   get: () => moduleDraft.value.toolName,
@@ -530,10 +589,12 @@ for (const message of [moduleStudioError, moduleStudioNotice]) {
 }
 const modulePreviewContainer = ref<HTMLElement | null>(null)
 const modulePreviewOpen = ref(false)
+const modulePreviewReady = ref(false)
 const modulePreviewBusy = ref(false)
 const modulePreviewError = ref('')
-const modulePreviewInput = ref('  流萤百宝箱  \n\n流萤百宝箱\n  你好  ')
+const modulePreviewInput = ref('这是一段测试文本，用于验证工具的处理结果。\n\n  示例编号：FF-001。  \n示例编号：FF-001。')
 const modulePreviewOutput = ref('')
+const modulePreviewTime = ref<number | null>(null)
 let modulePreviewRequestId: string | null = null
 let modulePreviewRevision = 0
 const moduleIconMenuOpen = ref(false)
@@ -605,10 +666,23 @@ const customTagsText = ref('')
 const customError = ref('')
 const customSaving = ref(false)
 const customIconLoading = ref(false)
+const customIconDialog = ref<HTMLDialogElement | null>(null)
+const automationSteps = ref<InstanceType<typeof AutomationSteps> | null>(null)
+const customInitial = ref('')
+const customTags = computed(() => [...new Set(customTagsText.value.split(/[,，\n]+/).map(tag => tag.trim()).filter(Boolean))])
+const customSnapshot = computed(() => JSON.stringify([customForm.value, customTagsText.value, customFormGroup.value]))
+const customChanged = computed(() => customSnapshot.value !== customInitial.value)
+const customGroupLabel = computed(() => managedGroupsFor('home').find(group => group.id === customFormGroup.value)?.name ?? '未分组')
+const customFlowValid = computed(() => !!customForm.value.steps.length && customForm.value.steps.every(step =>
+  availableSteps.value.some(tool => tool.id === step.tool_id && tool.actions.some(action => action.id === step.action))))
 let customIconRevision = 0
 let customToolReturnToEditor = false
 let customToolReturnScroll = 0
-const customIconValue = computed({ get: () => customForm.value.icon ?? '', set: (value: string) => { customForm.value.icon = value || null; customForm.value.icon_data = null } })
+const customIconValue = computed({ get: () => customForm.value.icon ?? '', set: (value: string) => {
+  customForm.value.icon = value || null
+  customForm.value.icon_data = null
+  customIconDialog.value?.close()
+} })
 const officialBoxOfficeOpen = ref(false)
 watch(webToolStopped, stopped => { if (stopped) officialBoxOfficeOpen.value = false })
 watch([page, activeToolId], () => { if (page.value !== 'editor' || activeToolId.value !== 'boxoffice.live') officialBoxOfficeOpen.value = false })
@@ -699,7 +773,7 @@ const toastElement = ref<HTMLElement | null>(null)
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 const pendingDraftFeedback = ref('')
 watch(moduleDraftSaveNotice, value => {
-  if (value && page.value === 'moduleStudio' && moduleStudioTab.value === 'create') pendingDraftFeedback.value = value
+  if (value && value !== studioAutoSaveLabel && page.value === 'moduleStudio' && moduleStudioTab.value === 'create') pendingDraftFeedback.value = value
 }, { flush: 'sync' })
 watch([pendingDraftFeedback, toast, page, moduleStudioTab], ([message, currentToast, currentPage, tab]) => {
   if (!message) return
@@ -1661,6 +1735,7 @@ function toggleAutoHideBars() {
 }
 
 function onLayoutChange() {
+  updateStudioLayout()
   pageSwipeStart = null
   groupManagerSwipeStart = null
   moduleSwipeStart = null
@@ -1910,6 +1985,11 @@ function navigate(destination: Exclude<Page, 'editor'>, fromBack = false) {
 function goBackStandalone() {
   if (repositoryInstalling.value) return
   if (deviceSyncApplying.value || cacheBusy.value || wallpaperSaving.value || (page.value === 'customTool' && customSaving.value)) return
+  if (page.value === 'customTool') {
+    if (customIconDialog.value?.open) { customIconDialog.value.close(); return }
+    if (automationSteps.value?.handleBack()) return
+  }
+  if (page.value === 'moduleStudio' && goBackStudio()) return
   if (page.value === 'restoreTools') { cancelRestoreTools(); return }
   if (page.value === 'detection' && detectionReturnEditor && store.tools.some(tool => tool.id === detectionReturnEditor?.id)) {
     const saved = detectionReturnEditor
@@ -2145,7 +2225,7 @@ async function applyAllToolsAction(tool: ToolDescriptor, selectedAction?: AllToo
     const details = await toolbox.getModuleDetails(tool.module_id)
     const lastTool = details.manifest.tools.length === 1
     const message = lastTool
-      ? `删除「${tool.name}」将卸载整个工具，并清除相关收藏。此操作无法撤销，确定继续？`
+      ? `删除「${tool.name}」将卸载整个工具包，并清除相关收藏。此操作无法撤销，确定继续？`
       : `删除「${tool.name}」及相关收藏？此操作无法撤销。`
     if (!await confirmAction(message, '删除工具', '删除工具', true)) return
     await toolbox.deleteModuleTool(tool.module_id, tool.id)
@@ -2154,7 +2234,7 @@ async function applyAllToolsAction(tool: ToolDescriptor, selectedAction?: AllToo
     const assignments = { ...homeGroupSettings.value.assignments }
     delete assignments[tool.id]
     homeGroupSettings.value = { ...homeGroupSettings.value, assignments }
-    notify(lastTool ? `已删除「${tool.name}」并卸载工具` : `已删除「${tool.name}」`)
+    notify(lastTool ? `已删除「${tool.name}」并卸载工具包` : `已删除「${tool.name}」`)
     returnFromEditor()
   } catch (error) { notify(errorMessage(error)) }
   finally { allToolsActionBusy.value = false }
@@ -2395,6 +2475,7 @@ async function startWebTool(toolId: string, revision: number) {
     await mountWebTool(webToolContainer.value, {
       moduleId: `tool.${toolId}`, scriptName: tool.ui.script,
       resourceModuleId: details.manifest.module_id, resources: details.manifest.resources, files: nativeWebFiles,
+      fileDropEnabled: isWindowsApp,
       html, css, script, networkHosts: details.manifest.network.hosts,
       timeoutMs: details.manifest.limits.timeout_ms, inputBytes: details.manifest.limits.input_bytes,
       outputBytes: details.manifest.limits.output_bytes, openFile: openWebToolFile,
@@ -2983,6 +3064,7 @@ async function openModuleStudio() {
   if (!supportsJsModules) return
   clearTimeout(moduleSwipeTimer)
   moduleStudioTab.value = 'import'
+  studioShowingDetail.value = false
   moduleSwipeOffset.value = 0
   moduleSwipeSettling.value = false
   moduleSwipeNeighbor.value = null
@@ -3010,7 +3092,11 @@ async function openModuleStudio() {
 function setModuleStudioTab(tab: ModuleStudioTab) {
   if (moduleStudioTab.value === tab) return
   moduleFileDragging.value = false
-  if (moduleStudioTab.value === 'create') closeModulePreview()
+  if (moduleStudioTab.value === 'create') {
+    closeModulePreview()
+    studioCodeExpanded.value = false
+  }
+  if (tab !== 'installed') studioShowingDetail.value = false
   moduleTabsSwiping.value = false
   moduleSwipeNeighbor.value = moduleStudioTab.value
   moduleSwipeSettling.value = true
@@ -3249,7 +3335,7 @@ function onModuleStudioTabKeydown(event: KeyboardEvent, index: number) {
 
 function onModuleStudioTouchStart(event: TouchEvent) {
   const target = event.target as Element | null
-  if (event.touches.length !== 1 || !isMobileLayout() || moduleSwipeSettling.value || target?.closest('input, textarea, select, a, [contenteditable], pre, .module-studio-tabs')) {
+  if (event.touches.length !== 1 || !isMobileLayout() || studioDetailView.value || studioCodeExpanded.value || moduleSwipeSettling.value || target?.closest('input, textarea, select, a, [contenteditable], pre, .module-studio-tabs, .workspace-chips, .studio-code-symbols, .studio-template-grid')) {
     moduleSwipeStart = null
     return
   }
@@ -3328,9 +3414,45 @@ function onStudioTouchCancel() {
   else if (page.value === 'moduleStudio') onModuleStudioTouchCancel()
 }
 
-function revealStudioDetail() {
-  if (moduleStudioTab.value !== 'installed' || window.innerWidth > 900) return
-  nextTick(() => document.querySelector<HTMLElement>('.module-studio-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+function updateStudioLayout() {
+  studioMobile.value = isMobileLayout()
+  studioCompact.value = studioMobile.value || studioCompactWidth.matches
+}
+
+async function copyStudioModuleId(id: string) {
+  try { await writeClipboardText(id); notify('已复制工具包 ID') }
+  catch (error) { notify(errorMessage(error)) }
+}
+
+function closeStudioDetail() {
+  studioShowingDetail.value = false
+  void nextTick(() => {
+    window.scrollTo({ top: studioListScroll, behavior: 'instant' })
+    studioListButton?.focus({ preventScroll: true })
+  })
+}
+
+function goBackStudio() {
+  if (moduleStudioTab.value === 'create') {
+    if (moduleIconMenuOpen.value) {
+      moduleIconMenuOpen.value = false
+      moduleIconTrigger.value?.focus({ preventScroll: true })
+      return true
+    }
+    if (studioCodeExpanded.value) { setStudioCodeExpanded(false); return true }
+    if (studioPreviewWide.value) { closeModulePreview(); return true }
+    if (studioMobile.value && studioCreateStep.value !== 'info') { setStudioCreateStep('info'); return true }
+  }
+  if (moduleStudioTab.value !== 'installed') return false
+  if (moduleStudioBusy.value && (moduleSourceEditing.value || moduleMetadataEditing.value || studioDetailView.value)) return true
+  if (moduleSourcePreviewOpen.value) { installedSourceEditor.value?.closeWebPreview(); return true }
+  if (moduleSourceEditing.value) { moduleSourceEditing.value = false; return true }
+  if (moduleMetadataEditing.value) { moduleMetadataEditing.value = false; return true }
+  const more = document.querySelector<HTMLDetailsElement>('.studio-package-more[open]')
+  if (more) { more.open = false; return true }
+  if (!studioDetailView.value) return false
+  closeStudioDetail()
+  return true
 }
 
 function ensureStudioSelection() {
@@ -3338,17 +3460,19 @@ function ensureStudioSelection() {
   if (!selected) return
   const stillAvailable = selected.kind === 'module'
     ? modules.value.some((item) => item.module_id === selected.id)
-    : filteredBuiltInStudioTools.value.some((tool) => tool.module_id === selected.id)
+    : builtInStudioTools.value.some((tool) => tool.module_id === selected.id)
   if (stillAvailable) return
   moduleDetailsRequest++
   selectedStudioItem.value = null
   selectedModuleDetails.value = null
+  if (studioDetailView.value) closeStudioDetail()
 }
 
 function setStudioLibraryGroup(group: 'builtin' | 'module') {
   if (studioLibraryGroup.value === group) return
   moduleDetailsRequest++
   studioLibraryGroup.value = group
+  studioFilter.value = ''
   selectedStudioItem.value = null
   selectedModuleDetails.value = null
   moduleDetailsLoading.value = false
@@ -3358,7 +3482,7 @@ function setStudioLibraryGroup(group: 'builtin' | 'module') {
   moduleStudioNotice.value = ''
 }
 
-async function selectStudioItem(item: StudioItem) {
+async function selectStudioItem(item: StudioItem, event?: MouseEvent) {
   const request = ++moduleDetailsRequest
   studioLibraryGroup.value = item.kind
   selectedStudioItem.value = item
@@ -3369,7 +3493,15 @@ async function selectStudioItem(item: StudioItem) {
   moduleSourceEditing.value = false
   moduleStudioError.value = ''
   moduleStudioNotice.value = ''
-  revealStudioDetail()
+  if (event) {
+    studioListButton = event.currentTarget as HTMLElement
+    studioListScroll = window.scrollY
+    studioShowingDetail.value = true
+    if (studioDetailView.value) void nextTick(() => {
+      window.scrollTo({ top: 0, behavior: 'instant' })
+      document.getElementById('studio-package-detail')?.focus({ preventScroll: true })
+    })
+  }
   moduleDetailsLoading.value = true
   try {
     const details = await toolbox.getModuleDetails(item.id)
@@ -3485,7 +3617,7 @@ async function deleteInstalledTool(moduleId: string, toolId: string, toolName: s
     || !details.manifest.tools.some((tool) => tool.id === toolId)) return
   const lastTool = details.manifest.tools.length === 1
   const message = lastTool
-    ? `删除「${toolName}」会卸载整个「${current.name}」工具，并清除相关收藏。此操作无法撤销，确定继续？`
+    ? `删除「${toolName}」会卸载整个「${current.name}」工具包，并清除相关收藏。此操作无法撤销，确定继续？`
     : `从「${current.name}」中删除「${toolName}」？该工具及相关收藏会从本机移除。此操作无法撤销。`
   if (!await confirmAction(message, '删除工具', '删除工具', true)) return
   moduleStudioBusy.value = true
@@ -3498,12 +3630,13 @@ async function deleteInstalledTool(moduleId: string, toolId: string, toolName: s
     if (loadedModuleManifest.value?.module_id === moduleId) resetModuleDraft()
     if (lastTool) ensureStudioSelection()
     else await selectStudioItem({ kind: 'module', id: moduleId })
-    moduleStudioNotice.value = lastTool ? `已删除「${toolName}」并卸载工具。` : `已从工具中删除「${toolName}」。`
+    moduleStudioNotice.value = lastTool ? `已删除「${toolName}」并卸载工具包。` : `已从工具中删除「${toolName}」。`
   } catch (error) { moduleStudioError.value = errorMessage(error) }
   finally { moduleStudioBusy.value = false }
 }
 
 function resetModuleDraft() {
+  studioCreateStep.value = 'info'
   closeModulePreview()
   if (moduleDraft.value.resourceDraftId) void toolbox.discardModuleResources(moduleDraft.value.resourceDraftId).catch(()=>{})
   moduleDraft.value = {...emptyModuleDraft(),resourceDraftId:crypto.randomUUID()}
@@ -3538,8 +3671,8 @@ function setModuleCreationType(kind: ToolKind) {
   moduleStudioError.value = ''
 }
 
-async function applyModuleTemplate() {
-  const template = moduleCreationTemplates.value.find(template => template.id === moduleTemplateId.value)
+async function applyModuleTemplate(id: string) {
+  const template = moduleCreationTemplates.value.find(template => template.id === id)
   if (!template || moduleStudioBusy.value) return
   const blank = templateContent(moduleCreationType.value === 'web' ? 'web-blank' : 'text-blank')
   const changed = loadedModuleManifest.value
@@ -3549,6 +3682,7 @@ async function applyModuleTemplate() {
   closeModulePreview()
   const { timeoutSeconds, networkHosts } = moduleDraft.value
   Object.assign(moduleDraft.value, templateContent(template.id))
+  moduleTemplateId.value = template.id
   moduleDraft.value.timeoutSeconds = timeoutSeconds
   moduleDraft.value.networkHosts = networkHosts
   moduleScriptIndex.value = 0
@@ -3557,10 +3691,34 @@ async function applyModuleTemplate() {
   moduleStudioNotice.value = `已应用「${template.name}」，可以修改代码后预览。`
 }
 
-function moduleScriptLabel(path: string): string {
-  if (path.endsWith('.html')) return 'HTML'
-  if (path.endsWith('.css')) return 'CSS'
-  return moduleDraft.value.scripts.filter(file => file.path.endsWith('.js')).length > 1 ? path || 'JavaScript' : 'JavaScript'
+function setStudioCreateStep(step: StudioCreateStep) {
+  if (studioCreateStep.value === step) return
+  studioCreateStep.value = step
+  if (studioMobile.value) window.scrollTo({ top: 0, behavior: 'instant' })
+}
+
+function onStudioCreateStepKey(event: KeyboardEvent, index: number) {
+  if (studioCreateStepsLocked.value) return
+  const change = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+  if (!change) return
+  event.preventDefault()
+  const step = studioCreateSteps[(index + change + studioCreateSteps.length) % studioCreateSteps.length]!
+  setStudioCreateStep(step.id)
+  document.getElementById('studio-step-' + step.id)?.focus()
+}
+
+function setStudioCodeExpanded(expanded: boolean) {
+  studioCodeExpanded.value = expanded
+}
+
+async function submitStudioDraft() {
+  if (!moduleCreationName.value.trim()) {
+    if (studioPreviewWide.value) closeModulePreview()
+    setStudioCreateStep('info')
+    await nextTick()
+    document.getElementById('tool-creation-name')?.focus()
+  }
+  await installModuleDraft()
 }
 
 function persistModuleDraft() {
@@ -3570,8 +3728,12 @@ function persistModuleDraft() {
     const json = JSON.stringify({ schema_version: 1, draft: moduleDraft.value, contents, manifest: loadedModuleManifest.value })
     if (json.length > TOOL_WORKSPACE_MAX_CHARS) throw new Error('草稿过大')
     localStorage.setItem(TOOL_DRAFT_KEY, json)
-    moduleDraftSaveNotice.value = '草稿已保存在本机。'
-  } catch { moduleDraftSaveNotice.value = '草稿暂未保存到本机，请及时导出工具包。' }
+    moduleDraftSaveNotice.value = studioAutoSaveLabel
+    studioDraftSavedTime.value = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  } catch {
+    moduleDraftSaveNotice.value = '草稿暂未保存到本机，请及时导出工具包。'
+    studioDraftSavedTime.value = ''
+  }
 }
 
 function moduleDisplayName(values: Record<string, string>): string {
@@ -3582,6 +3744,7 @@ async function loadModuleForEditing(moduleId: string) {
   if (moduleStudioBusy.value) return
   if (moduleDraft.value.toolName && !await confirmAction('载入此工具会替换当前创建草稿，确定继续？', '编辑工具', '载入工具')) return
   moduleStudioBusy.value = true
+  studioCreateStep.value = 'info'
   moduleStudioError.value = ''
   moduleStudioNotice.value = ''
   try {
@@ -3624,15 +3787,19 @@ function splitModuleWords(value: string): string[] {
 
 function closeModulePreview() {
   modulePreviewRevision++
+  if (studioPreviewWide.value && toolFullscreen.value) leaveToolFullscreen()
   if (modulePreviewRequestId) {
     void toolbox.cancelModuleRun(modulePreviewRequestId).catch(() => {})
     modulePreviewRequestId = null
   }
   if (modulePreviewOpen.value) stopBrowserModule()
   modulePreviewOpen.value = false
+  modulePreviewReady.value = false
+  studioPreviewWide.value = false
   modulePreviewBusy.value = false
   modulePreviewError.value = ''
   modulePreviewOutput.value = ''
+  modulePreviewTime.value = null
   modulePreviewFileStatus.value = { busy: false, message: '' }
 }
 
@@ -3650,9 +3817,12 @@ watch([moduleDraft, creatorModeContents, loadedModuleManifest], () => {
 
 async function previewModuleDraft() {
   if (moduleStudioBusy.value || modulePreviewBusy.value) return
+  if (studioCodeExpanded.value) setStudioCodeExpanded(false)
+  if (studioMobile.value || moduleDraft.value.runtime === 'web') setStudioCreateStep('preview')
   closeModulePreview()
   const revision = modulePreviewRevision
   modulePreviewOpen.value = true
+  studioPreviewWide.value = moduleDraft.value.runtime === 'web'
   modulePreviewBusy.value = true
   try {
     const draft = moduleDraft.value
@@ -3663,8 +3833,12 @@ async function previewModuleDraft() {
     if (draft.runtime === 'quickjs') {
       const requestId = crypto.randomUUID()
       modulePreviewRequestId = requestId
+      const start = performance.now()
       const result = await toolbox.previewToolPackage(bytes!, modulePreviewInput.value, draft.actionId, requestId)
-      if (revision === modulePreviewRevision) modulePreviewOutput.value = result
+      if (revision === modulePreviewRevision) {
+        modulePreviewOutput.value = result
+        modulePreviewTime.value = Math.round(performance.now() - start)
+      }
       return
     }
     const sources = new Map(draft.scripts.map(({ path, source }) => [path.trim(), source]))
@@ -3688,6 +3862,7 @@ async function previewModuleDraft() {
     await mountWebTool(modulePreviewContainer.value, {
       moduleId: `preview.${draft.moduleId}`, scriptName: scriptPath,
       resourceModuleId: loadedModuleManifest.value?.module_id ?? manifest.module_id, resourceDraftId: moduleDraft.value.resourceDraftId, resources: manifest.resources, files: nativeWebFiles,
+      fileDropEnabled: isWindowsApp,
       html: sources.get(entry)!, css: sources.get(stylePath)!, script: sources.get(scriptPath)!,
       networkHosts, timeoutMs, inputBytes: manifest.limits.input_bytes, outputBytes: manifest.limits.output_bytes,
       openFile: openWebToolFile, saveFile: saveWebToolFile, hashFile: hashWebToolFile, copyText: writeClipboardText, openWebsite: openToolWebsite,
@@ -3695,17 +3870,51 @@ async function previewModuleDraft() {
         if (revision === modulePreviewRevision) modulePreviewFileStatus.value = value
       },
       onStopped: () => {
-        if (revision === modulePreviewRevision) modulePreviewFileStatus.value = stoppedWebFileStatus(modulePreviewFileStatus.value)
+        if (revision === modulePreviewRevision) {
+          modulePreviewReady.value = false
+          modulePreviewFileStatus.value = stoppedWebFileStatus(modulePreviewFileStatus.value)
+          if (toolFullscreen.value) leaveToolFullscreen()
+        }
       },
       onError: (message) => {
         if (revision === modulePreviewRevision) modulePreviewError.value = message
       },
+      onPresentation: action => { if (revision === modulePreviewRevision) onStudioPreviewPresentation(action) },
     })
+    if (revision === modulePreviewRevision) modulePreviewReady.value = true
   } catch (error) {
     if (revision === modulePreviewRevision) modulePreviewError.value = errorMessage(error)
   } finally {
     if (revision === modulePreviewRevision) { modulePreviewBusy.value = false; modulePreviewRequestId = null }
   }
+}
+
+async function openModuleFullscreenPreview() {
+  if (moduleStudioBusy.value || modulePreviewBusy.value || moduleDraft.value.runtime !== 'web') return
+  if (!modulePreviewReady.value) await previewModuleDraft()
+  if (!modulePreviewReady.value || page.value !== 'moduleStudio' || moduleStudioTab.value !== 'create'
+    || (studioMobile.value && studioCreateStep.value !== 'preview')) return
+  await enterStudioPreviewFullscreen()
+}
+
+function onSourceWebPreview(open: boolean) {
+  if (!open && moduleSourcePreviewOpen.value && toolFullscreen.value) leaveToolFullscreen()
+  moduleSourcePreviewOpen.value = open
+  if (open) void nextTick(() => document.querySelector('.installed-web-preview')?.scrollIntoView({ block: 'nearest' }))
+}
+
+function onStudioPreviewPresentation(action: 'exit' | 'reveal') {
+  if (page.value !== 'moduleStudio' || !toolFullscreen.value) return
+  if (action === 'exit') leaveToolFullscreen()
+  else fullscreenControls.value?.reveal()
+}
+
+async function enterStudioPreviewFullscreen() {
+  if (page.value !== 'moduleStudio' || (moduleStudioTab.value === 'installed' && !moduleSourcePreviewOpen.value)) return
+  initialFullscreenHint.value = false
+  fullscreenController.set(true)
+  await nextTick()
+  if (toolFullscreen.value) fullscreenControls.value?.reveal()
 }
 
 function selectPresetModuleIcon(icon: string) {
@@ -3915,7 +4124,30 @@ async function exportInstalledModule(item: ModuleSummary) {
 }
 
 function addModuleScript() {
-  if (moduleDraft.value.scripts.length < 16) moduleDraft.value.scripts.push({ path: '', source: '' })
+  if (moduleDraft.value.scripts.length >= 16) return
+  const existing = new Set(moduleDraft.value.scripts.map(file => file.path.trim()))
+  let path = 'helper.js'
+  for (let number = 2; existing.has(path); number++) path = `helper-${number}.js`
+  moduleDraft.value.scripts.push({ path, source: '' })
+  moduleScriptIndex.value = moduleDraft.value.scripts.length - 1
+}
+
+function canRemoveModuleScript(script: ModuleScriptDraft) {
+  const { runtime, scripts, entry } = moduleDraft.value
+  return runtime === 'quickjs' && scripts.length > 1 && script.path.trim() !== entry.trim()
+}
+
+async function removeModuleScript(script: ModuleScriptDraft) {
+  const draft = moduleDraft.value
+  if (moduleStudioBusy.value || !canRemoveModuleScript(script)) return
+  if (script.source.trim() && !await confirmAction(`删除草稿中的「${script.path || '未命名文件'}」？文件内的代码也会删除。`, '删除源码文件', '删除文件', true)) return
+  const index = draft.scripts.indexOf(script)
+  if (moduleDraft.value !== draft || index < 0 || moduleStudioBusy.value || !canRemoveModuleScript(script)) return
+  draft.scripts.splice(index, 1)
+  const activeIndex = moduleScriptIndex.value
+  moduleScriptIndex.value = activeIndex > index ? activeIndex - 1 : Math.min(activeIndex, draft.scripts.length - 1)
+  await nextTick()
+  document.querySelector<HTMLButtonElement>('.studio-script-tab[aria-pressed="true"]')?.focus({ preventScroll: true })
 }
 
 async function selectModulePackage(droppedPaths?: string[]) {
@@ -3946,7 +4178,7 @@ async function installSelectedModule(id?: number) {
 async function removeModule(moduleId: string) {
   if (moduleBusy.value) return
   const current = modules.value.find((item) => item.module_id === moduleId)
-  if (!current || current.builtin || !await confirmAction(`卸载「${current.name}」及其 ${current.tools.length} 个工具？相关收藏也会删除。`, '卸载工具', '卸载工具', true)) return
+  if (!current || current.builtin || !await confirmAction(`卸载工具包「${current.name}」及其 ${current.tools.length} 个工具？相关收藏也会删除。`, '卸载工具包', '卸载工具包', true)) return
   moduleBusy.value = true
   moduleError.value = ''
   moduleStudioError.value = ''
@@ -4161,6 +4393,7 @@ function editCustomTool(id: string) {
 function openCustomToolPage() {
   const origin = page.value
   if (origin === 'customTool') return
+  customInitial.value = customSnapshot.value
   customToolReturnScroll = window.scrollY
   navigate('customTool')
   if (page.value !== 'customTool') return
@@ -4181,27 +4414,17 @@ function closeCustomToolPage() {
   if (page.value === 'customTool') goBackStandalone()
 }
 
-function changeCustomStepTool(index: number) {
-  const step = customForm.value.steps[index]
-  const tool = availableSteps.value.find((item) => item.id === step?.tool_id)
-  if (step) step.action = tool?.actions[0]?.id ?? ''
-}
-
-function moveCustomStep(index: number, direction: -1 | 1) {
-  const target = index + direction
-  if (target < 0 || target >= customForm.value.steps.length) return
-  const steps = [...customForm.value.steps]
-  ;[steps[index], steps[target]] = [steps[target]!, steps[index]!]
-  customForm.value.steps = steps
+function focusCustomIcon() {
+  document.getElementById('custom-icon')?.focus({ preventScroll: true })
 }
 
 async function saveCustomTool() {
   if (customSaving.value || customIconLoading.value) return
+  automationSteps.value?.handleBack()
   customSaving.value = true
   customError.value = ''
   try {
-    const tags = [...new Set(customTagsText.value.split(/[,，\n]+/).map((tag) => tag.trim()).filter(Boolean))]
-    const saved = await toolbox.saveCustomTool({ ...customForm.value, tags })
+    const saved = await toolbox.saveCustomTool({ ...customForm.value, tags: customTags.value })
     await Promise.all([store.refresh(), loadCustomTools()])
     assignHomeTool(saved.id, customFormGroup.value)
     if (activeToolId.value === saved.id) inputChanged()
@@ -4226,7 +4449,11 @@ async function importCustomIcon() {
     if (!path) return
     if (!isAndroidApp && (await stat(path)).size > 1024 * 1024) throw new Error('图标文件不能超过 1 MiB。')
     const icon = await normalizeModuleIcon(await readFile(path))
-    if (revision === customIconRevision && page.value === 'customTool') { customForm.value.icon_data = icon; customForm.value.icon = null }
+    if (revision === customIconRevision && page.value === 'customTool') {
+      customForm.value.icon_data = icon
+      customForm.value.icon = null
+      customIconDialog.value?.close()
+    }
   } catch (error) { if (revision === customIconRevision) customError.value = errorMessage(error) }
   finally { if (revision === customIconRevision) customIconLoading.value = false }
 }
@@ -4314,6 +4541,11 @@ function onWebsiteFileDrag(payload: DragDropEvent) {
 }
 
 function onAppFileDrag(payload: DragDropEvent) {
+  if (forwardWebToolFileDrag(payload)) {
+    moduleFileDragging.value = false
+    websiteFileDragging.value = false
+    return
+  }
   if (page.value !== 'moduleStudio' || moduleStudioTab.value !== 'import') {
     moduleFileDragging.value = false
     onWebsiteFileDrag(payload)
@@ -4438,11 +4670,12 @@ function onGlobalKey(event: KeyboardEvent) {
     }
     else if (page.value === 'restoreTools') cancelRestoreTools()
     else if (page.value === 'detection' && !document.querySelector('dialog[open]')) closeDetection()
+    else if (page.value === 'moduleStudio' && !document.querySelector('dialog[open]')) goBackStudio()
     else sidebarOpen.value = false
   }
   if (event.isComposing) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
-    if (page.value === 'detection' || websiteDialog.value?.open) return
+    if (page.value === 'detection' || (page.value === 'moduleStudio' && moduleStudioTab.value !== 'import') || websiteDialog.value?.open) return
     event.preventDefault()
     if (!searchOpen.value) openSearch()
     else searchBox.value?.focus({ preventScroll: true })
@@ -4478,6 +4711,7 @@ onMounted(() => {
   document.addEventListener('pointerdown', onAllToolsMenuPointerDown)
   window.addEventListener('firefly:native-back', onNativeBack)
   window.addEventListener('firefly:layout-change', onLayoutChange)
+  studioCompactWidth.addEventListener('change', updateStudioLayout)
   window.addEventListener('blur', cancelLongSwap)
   window.addEventListener('blur', cancelClipboardCheck)
   window.addEventListener('focus', scheduleClipboardCheck)
@@ -4521,6 +4755,7 @@ onBeforeUnmount(() => {
   groupManagerResizeObserver?.disconnect()
   window.removeEventListener('firefly:native-back', onNativeBack)
   window.removeEventListener('firefly:layout-change', onLayoutChange)
+  studioCompactWidth.removeEventListener('change', updateStudioLayout)
   window.removeEventListener('blur', cancelLongSwap)
   window.removeEventListener('blur', cancelClipboardCheck)
   window.removeEventListener('focus', scheduleClipboardCheck)
@@ -4569,7 +4804,8 @@ onBeforeUnmount(() => {
           </template>
           <template v-else-if="isSecondaryPage">
             <button class="top-icon-button" type="button" :aria-label="page === 'restoreTools' ? '返回工具管理' : '返回上一页'" :disabled="repositoryInstalling || (page === 'restoreTools' && restoreSaving) || (page === 'customTool' && customSaving)" @click="goBackStandalone"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg></button>
-            <span class="tool-title">{{ secondaryPageTitle }}</span>
+            <span class="tool-title">{{ studioDetailView ? '工具包详情' : secondaryPageTitle }}</span>
+            <span v-if="page === 'customTool' && customChanged" class="workspace-badge automation-dirty-badge"><i aria-hidden="true"></i>有未保存的修改</span>
           </template>
           <template v-else>
             <button class="menu-button mobile-menu-button" type="button" :aria-expanded="sidebarOpen" :aria-label="sidebarOpen ? '关闭侧边栏' : '打开侧边栏'" @click="sidebarOpen = !sidebarOpen"><AppIcon name="menu" /></button>
@@ -4577,6 +4813,8 @@ onBeforeUnmount(() => {
           </template>
         </div>
         <div class="top-actions">
+          <button v-if="page === 'detection'" class="workspace-chip workspace-icon-button detection-clipboard-toggle" type="button" role="switch" :aria-checked="smartClipboardEnabled" aria-label="剪贴板自动识别" @click="toggleSmartClipboard"><AppIcon name="clipboard" /><span>剪贴板自动识别：{{ smartClipboardEnabled ? '已开启' : '已关闭' }}</span></button>
+          <button v-if="studioMobile && page === 'moduleStudio' && moduleStudioTab === 'create'" id="open-tool-author-skill" class="text-button top-text-button workspace-icon-button" type="button" @click="openToolAuthorSkill"><AppIcon name="module-file" />编写指南</button>
           <button v-if="page === 'toolAuthorSkill'" class="text-button top-text-button" type="button" @click="copyToolAuthorSkill">复制全文</button>
           <button v-if="page === 'editor'" class="top-icon-button" type="button" :aria-label="isFavorite ? `取消收藏${activeTool?.name}` : `收藏${activeTool?.name}`" :aria-pressed="isFavorite" @click="toggleFavorite()"><AppIcon name="favorites" :filled="isFavorite" /></button>
           <template v-if="page === 'editor' && activeTool?.custom">
@@ -4802,9 +5040,9 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-else-if="page === 'moduleStudio'" class="content-section first-section module-studio" aria-label="工具工作台">
-          <nav class="module-studio-tabs" :class="{ 'tabs-scrolling': moduleTabsScrolling, 'tabs-swiping': moduleTabsSwiping }" role="tablist" aria-label="工具工作台页面">
+          <nav v-show="!studioDetailView" class="module-studio-tabs" :class="{ 'tabs-scrolling': moduleTabsScrolling, 'tabs-swiping': moduleTabsSwiping }" role="tablist" aria-label="工具工作台页面">
             <div class="module-studio-tab-scroll" @scroll.passive="onModuleStudioTabsScroll">
-              <button v-for="(tab, index) in moduleStudioTabs" :key="tab.id" :id="`studio-tab-${tab.id}`" :data-studio-tab="tab.id" type="button" role="tab" :aria-selected="moduleStudioTab === tab.id" :aria-controls="`studio-panel-${tab.id}`" :tabindex="moduleStudioTab === tab.id ? 0 : -1" :class="{ active: moduleStudioTab === tab.id }" @click="setModuleStudioTab(tab.id)" @keydown="onModuleStudioTabKeydown($event, index)"><AppIcon :name="tab.icon" /><span>{{ tab.label }}</span></button>
+              <button v-for="(tab, index) in moduleStudioTabs" :key="tab.id" :id="`studio-tab-${tab.id}`" :data-studio-tab="tab.id" type="button" role="tab" :aria-selected="moduleStudioTab === tab.id" :aria-controls="`studio-panel-${tab.id}`" :tabindex="moduleStudioTab === tab.id ? 0 : -1" :class="{ active: moduleStudioTab === tab.id }" @click="setModuleStudioTab(tab.id)" @keydown="onModuleStudioTabKeydown($event, index)"><AppIcon :name="tab.icon" /><span>{{ tab.label }}</span><span v-if="tab.id === 'installed'" class="studio-tab-count" aria-hidden="true">{{ builtInStudioTools.length + importedStudioModules.length }}</span></button>
             </div>
             <span class="module-studio-tab-indicator" :style="moduleStudioIndicatorStyle" aria-hidden="true"></span>
           </nav>
@@ -4814,32 +5052,72 @@ onBeforeUnmount(() => {
             <section id="studio-panel-import" class="module-studio-tab-panel module-studio-import" :class="{ 'panel-active': moduleStudioTab === 'import', 'panel-neighbor': swipePanelBetween(moduleStudioTabs, moduleStudioTab, moduleSwipeNeighbor, 'import') }" :inert="moduleStudioTab !== 'import' || undefined" :aria-hidden="moduleStudioTab !== 'import'" role="tabpanel" aria-labelledby="studio-tab-import">
               <ModuleImportPanel :items="moduleImportItems" :busy="moduleBusy || moduleStudioBusy" :phase="moduleImportPhase" :progress="moduleImportProgress" :notice="moduleImportNotice" :error="moduleError" :dragging="moduleFileDragging" :can-drop="isWindowsApp" :illustration="createTool" @pick="selectModulePackage()" @install="installSelectedModule" @retry="moduleImports.retryCheck" @remove="moduleImports.remove" @clear="moduleImports.clear" />
             </section>
-            <section id="studio-panel-installed" class="module-studio-tab-panel module-studio-installed" :class="{ 'panel-active': moduleStudioTab === 'installed', 'panel-neighbor': swipePanelBetween(moduleStudioTabs, moduleStudioTab, moduleSwipeNeighbor, 'installed') }" :inert="moduleStudioTab !== 'installed' || undefined" :aria-hidden="moduleStudioTab !== 'installed'" role="tabpanel" aria-labelledby="studio-tab-installed">
-              <div class="module-studio-installed-layout">
-                <div class="module-panel module-studio-library" aria-label="工具列表">
+            <section id="studio-panel-installed" class="module-studio-tab-panel module-studio-installed" :class="{ 'panel-active': moduleStudioTab === 'installed', 'panel-neighbor': swipePanelBetween(moduleStudioTabs, moduleStudioTab, moduleSwipeNeighbor, 'installed'), 'studio-preview-wide': moduleSourcePreviewOpen }" :inert="moduleStudioTab !== 'installed' || undefined" :aria-hidden="moduleStudioTab !== 'installed'" role="tabpanel" aria-labelledby="studio-tab-installed">
+              <div class="module-studio-installed-layout" :class="{ 'studio-list-only': studioCompact && !studioDetailView, 'studio-detail-only': studioDetailView }">
+                <div v-show="!studioDetailView" class="module-panel module-studio-library" aria-label="工具列表">
                   <div class="module-studio-library-switch" role="tablist" aria-label="工具来源">
-                    <button id="studio-library-builtin" type="button" role="tab" :aria-selected="studioLibraryGroup === 'builtin'" aria-controls="studio-library-builtin-list" :class="{ active: studioLibraryGroup === 'builtin' }" @click="setStudioLibraryGroup('builtin')">应用自带</button>
-                    <button id="studio-library-module" type="button" role="tab" :aria-selected="studioLibraryGroup === 'module'" aria-controls="studio-library-module-list" :class="{ active: studioLibraryGroup === 'module' }" @click="setStudioLibraryGroup('module')">导入/创建工具</button>
+                    <button id="studio-library-builtin" type="button" role="tab" :aria-selected="studioLibraryGroup === 'builtin'" aria-controls="studio-library-builtin-list" :class="{ active: studioLibraryGroup === 'builtin' }" @click="setStudioLibraryGroup('builtin')">应用自带 <small aria-hidden="true">{{ builtInStudioTools.length }}</small></button>
+                    <button id="studio-library-module" type="button" role="tab" :aria-selected="studioLibraryGroup === 'module'" aria-controls="studio-library-module-list" :class="{ active: studioLibraryGroup === 'module' }" @click="setStudioLibraryGroup('module')">导入/创建工具 <small aria-hidden="true">{{ importedStudioModules.length }}</small></button>
                   </div>
                   <div v-if="studioLibraryGroup === 'builtin'" id="studio-library-builtin-list" role="tabpanel" aria-labelledby="studio-library-builtin">
                     <label class="module-studio-library-search"><span class="sr-only">筛选应用自带工具</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg><input v-model="builtinToolFilter" type="search" placeholder="筛选名称、工具 ID 或分组…" autocomplete="off" /></label>
+                    <div class="workspace-chips studio-filters" role="group" aria-label="筛选工具类型">
+                      <button v-for="filter in studioFilters" :key="filter.id" class="workspace-chip" type="button" :aria-pressed="studioFilter === filter.id" @click="studioFilter = filter.id">{{ filter.label }}</button>
+                    </div>
                     <div v-if="!builtInStudioTools.length" class="module-studio-list-empty">暂无可用的应用自带工具，可在“工具管理 → 恢复工具”中找回。</div>
                     <div v-else-if="!filteredBuiltInStudioTools.length" class="module-studio-list-empty">没有匹配的工具</div>
-                    <button v-for="tool in filteredBuiltInStudioTools" :key="tool.id" class="module-studio-list-item" :class="{ selected: selectedStudioItem?.kind === 'builtin' && selectedStudioItem.id === tool.module_id }" type="button" :aria-pressed="selectedStudioItem?.kind === 'builtin' && selectedStudioItem.id === tool.module_id" @click="selectStudioItem({ kind: 'builtin', id: tool.module_id! })"><span class="module-studio-list-copy"><strong>{{ tool.name }}</strong></span><span class="module-studio-group-tag" :title="tool.category">{{ tool.category }}</span><span class="module-studio-list-arrow" aria-hidden="true">›</span></button>
+                    <div class="studio-catalog-rows">
+                    <button v-for="tool in filteredBuiltInStudioTools" :key="tool.id" class="module-studio-list-item" :class="{ selected: selectedStudioItem?.kind === 'builtin' && selectedStudioItem.id === tool.module_id }" type="button" :aria-pressed="selectedStudioItem?.kind === 'builtin' && selectedStudioItem.id === tool.module_id" @click="selectStudioItem({ kind: 'builtin', id: tool.module_id! }, $event)">
+                      <span class="workspace-glyph"><img v-if="tool.icon_data" :src="tool.icon_data" alt="" /><AppIcon v-else :name="tool.icon ? 'module-' + tool.icon : 'module-code'" /></span>
+                      <span class="module-studio-list-copy"><strong>{{ tool.name }}</strong><small><template v-if="studioModulesById.get(tool.module_id || '')?.version">v{{ studioModulesById.get(tool.module_id || '')?.version }} · </template>{{ studioType(tool) }}<template v-if="studioCompact"> · {{ tool.category }}</template></small></span>
+                      <span v-if="studioModulesById.get(tool.module_id || '')?.modified" class="workspace-badge studio-warning">已修改</span>
+                      <span v-else-if="studioModulesById.get(tool.module_id || '')?.network_hosts?.length" class="workspace-badge studio-warning">需联网</span>
+                      <span v-else class="workspace-badge studio-list-category">{{ tool.category }}</span><span class="module-studio-list-arrow" aria-hidden="true"><AppIcon name="chevron-right" /></span>
+                    </button>
+                    </div>
                   </div>
                   <div v-else id="studio-library-module-list" role="tabpanel" aria-labelledby="studio-library-module">
                     <label class="module-studio-library-search module-studio-module-search"><span class="sr-only">筛选导入或创建的工具</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg><input v-model="moduleToolFilter" type="search" placeholder="筛选名称、工具 ID 或分组…" autocomplete="off" /></label>
+                    <div class="workspace-chips studio-filters" role="group" aria-label="筛选工具类型">
+                      <button v-for="filter in studioFilters.filter(item => item.id !== 'modified')" :key="filter.id" class="workspace-chip" type="button" :aria-pressed="studioFilter === filter.id" @click="studioFilter = filter.id">{{ filter.label }}</button>
+                    </div>
                     <div v-if="moduleLoading" class="module-studio-list-empty" role="status">正在读取工具…</div>
-                    <div v-else-if="!modules.some((item) => !item.builtin)" class="module-studio-list-empty">还没有工具。可在上方“导入工具”或“手动创建工具”中添加。</div>
+                    <div v-else-if="!modules.some((item) => !item.builtin)" class="module-studio-list-empty">还没有工具。可在上方“导入工具包”或“创建工具”中添加。</div>
                     <div v-else-if="!filteredStudioModules.length" class="module-studio-list-empty">没有匹配的工具</div>
-                    <button v-for="item in filteredStudioModules" :key="item.module_id" class="module-studio-list-item" :class="{ selected: selectedStudioItem?.kind === 'module' && selectedStudioItem.id === item.module_id }" type="button" :aria-pressed="selectedStudioItem?.kind === 'module' && selectedStudioItem.id === item.module_id" @click="selectStudioItem({ kind: 'module', id: item.module_id })"><span class="module-studio-list-copy"><strong>{{ item.name }}</strong></span><span class="module-studio-group-tag" :title="item.categories.join(' · ')">{{ item.categories.join(' · ') }}</span><span class="module-studio-list-arrow" aria-hidden="true">›</span></button>
+                    <div class="studio-catalog-rows">
+                    <button v-for="item in filteredStudioModules" :key="item.module_id" class="module-studio-list-item" :class="{ selected: selectedStudioItem?.kind === 'module' && selectedStudioItem.id === item.module_id }" type="button" :aria-pressed="selectedStudioItem?.kind === 'module' && selectedStudioItem.id === item.module_id" @click="selectStudioItem({ kind: 'module', id: item.module_id }, $event)">
+                      <span class="workspace-glyph"><img v-if="studioModuleTool(item)?.icon_data" :src="studioModuleTool(item)?.icon_data || undefined" alt="" /><AppIcon v-else :name="studioModuleTool(item)?.icon ? 'module-' + studioModuleTool(item)?.icon : 'module-code'" /></span>
+                      <span class="module-studio-list-copy"><strong>{{ item.name }}</strong><small>v{{ item.version }} · {{ studioModuleTool(item) ? studioType(studioModuleTool(item)) : item.categories.join(' · ') }} · {{ item.tools.length }} 个工具</small></span>
+                      <span v-if="item.network_hosts?.length" class="workspace-badge studio-warning">需联网</span>
+                      <span v-else-if="item.tools.length > 1 || item.categories.length" class="workspace-badge studio-list-category">{{ item.tools.length > 1 ? item.tools.length + ' 个工具' : item.categories[0] }}</span><span class="module-studio-list-arrow" aria-hidden="true"><AppIcon name="chevron-right" /></span>
+                    </button>
+                    </div>
                   </div>
                 </div>
-                <div class="module-panel module-studio-detail" aria-live="polite">
+                <div v-show="!studioCompact || studioDetailView" id="studio-package-detail" class="module-panel module-studio-detail" tabindex="-1" aria-label="工具包详情" aria-live="polite">
                   <div v-if="moduleDetailsLoading" class="module-empty" role="status">正在读取工具详情…</div>
                   <template v-else-if="selectedStudioModule && selectedModuleDetails">
-                    <div class="module-studio-detail-header"><div class="module-studio-detail-glyph"><AppIcon name="module-code" /></div><div class="module-studio-detail-copy"><span class="module-studio-origin">{{ selectedStudioModule.builtin ? (selectedStudioModule.modified ? '应用自带 · 已修改' : '应用自带 · 默认') : '已安装 · .fftool 工具' }}</span><h2>{{ selectedStudioModule.name }}</h2><p>{{ selectedStudioModule.module_id }}</p></div><span class="module-studio-version">v{{ selectedStudioModule.version }}</span></div>
-                    <InstalledToolSourceEditor v-if="moduleSourceEditing" :key="selectedStudioModule.module_id" :details="selectedModuleDetails" :active="moduleStudioTab === 'installed'" :open-file="openWebToolFile" :save-file="saveWebToolFile" :hash-file="hashWebToolFile" :copy-text="writeClipboardText" @close="moduleSourceEditing = false" @saved="onModuleSourceSaved" @notify="notify" />
+                    <div class="module-studio-detail-header">
+                      <div class="module-studio-detail-copy">
+                        <div class="workspace-chips"><span class="module-studio-origin">{{ selectedStudioModule.builtin ? (selectedStudioModule.modified ? '应用自带 · 已修改' : '应用自带 · 默认') : '已安装 · .fftool 工具包' }}</span><span class="workspace-badge">v{{ selectedStudioModule.version }}</span></div>
+                        <div class="module-studio-detail-glyph"><img v-if="selectedModuleDetails.manifest.tools[0]?.icon_data" :src="selectedModuleDetails.manifest.tools[0].icon_data" alt="" /><AppIcon v-else :name="selectedModuleDetails.manifest.tools[0]?.icon ? 'module-' + selectedModuleDetails.manifest.tools[0].icon : 'module-code'" /></div>
+                        <h2 id="studio-package-title" tabindex="-1">{{ selectedStudioModule.name }}</h2>
+                        <button class="studio-copy-id" type="button" aria-label="复制工具包 ID" @click="copyStudioModuleId(selectedStudioModule.module_id)">{{ selectedStudioModule.module_id }} <AppIcon name="copy" /></button>
+                      </div>
+                      <div v-if="!studioDetailView && !moduleSourceEditing && !moduleMetadataEditing" class="studio-package-actions">
+                        <button class="secondary-button studio-edit-source" type="button" :disabled="moduleStudioBusy || moduleBusy" @click="moduleSourceEditing = true"><AppIcon name="module-code" />编辑源码</button>
+                        <button class="secondary-button" type="button" :disabled="moduleStudioBusy || moduleBusy" @click="beginModuleMetadataEdit"><AppIcon name="edit" />修改信息</button>
+                        <button class="secondary-button" type="button" :disabled="moduleStudioBusy || moduleBusy" @click="exportInstalledModule(selectedStudioModule)"><AppIcon name="export" />导出 .fftool</button>
+                        <details v-if="(selectedStudioModule.builtin && selectedStudioModule.modified) || studioCanEditFull" class="studio-package-more">
+                          <summary class="secondary-button" aria-label="更多工具包操作"><AppIcon name="more-horizontal" /></summary>
+                          <div class="workspace-menu">
+                            <button v-if="selectedStudioModule.builtin" type="button" :disabled="moduleStudioBusy || moduleBusy" @click="restoreBuiltinModule(selectedStudioModule)">恢复默认</button>
+                            <button v-else type="button" :disabled="moduleStudioBusy || moduleBusy" @click="loadModuleForEditing(selectedStudioModule.module_id)">编辑完整工具</button>
+                          </div>
+                        </details>
+                      </div>
+                    </div>
+                    <InstalledToolSourceEditor v-if="moduleSourceEditing" ref="installedSourceEditor" :key="selectedStudioModule.module_id" :details="selectedModuleDetails" :active="moduleStudioTab === 'installed'" :file-drop-enabled="isWindowsApp" :open-file="openWebToolFile" :save-file="saveWebToolFile" :hash-file="hashWebToolFile" :copy-text="writeClipboardText" @close="moduleSourceEditing = false" @saved="onModuleSourceSaved" @notify="notify" @web-preview="onSourceWebPreview" @fullscreen="enterStudioPreviewFullscreen" @presentation="onStudioPreviewPresentation" />
                     <template v-else-if="moduleMetadataEditing && moduleMetadataDraft">
                       <form class="module-studio-metadata-form" @submit.prevent="saveModuleMetadata">
                         <div class="module-studio-fields"><label>工具名称<input v-model="moduleMetadataDraft.name" required maxlength="80" /></label><label>版本<input v-model="moduleMetadataDraft.version" required maxlength="40" spellcheck="false" /></label><label>作者<input v-model="moduleMetadataDraft.author" required maxlength="100" /></label><label>许可证<select v-model="moduleMetadataDraft.license"><option v-for="option in moduleLicenseOptions" :key="option.id" :value="option.id">{{ option.label }}</option><option value="custom">其他（手动填写）</option></select></label><label v-if="moduleMetadataDraft.license === 'custom'">许可证标识<input v-model="moduleMetadataDraft.customLicense" required maxlength="100" /></label></div>
@@ -4848,31 +5126,96 @@ onBeforeUnmount(() => {
                       </form>
                     </template>
                     <template v-else>
-                      <div class="module-studio-detail-grid"><div><span>作者</span><strong>{{ selectedModuleDetails.manifest.author }}</strong></div><div><span>许可证</span><strong>{{ selectedModuleDetails.manifest.license === 'UNLICENSED' ? '无证书' : selectedModuleDetails.manifest.license }}</strong></div><div><span>运行平台</span><strong>{{ selectedModuleDetails.manifest.platforms.join(' · ') }}</strong></div><div><span>清单版本</span><strong>Manifest v{{ selectedModuleDetails.manifest.schema_version }}</strong></div><div><span>工具类型</span><strong>{{ selectedModuleDetails.manifest.tools.some((tool) => tool.runtime === 'browser') ? '网页工具' : '文本处理' }}</strong></div><div><span>联网来源</span><strong>{{ selectedModuleDetails.manifest.network.hosts.map(host => host === 'https://*' ? '任意 HTTPS 来源' : host).join(' · ') || '无' }}</strong></div></div>
-                      <h3 class="module-studio-detail-subtitle">包含的工具</h3>
-                      <div v-for="tool in selectedModuleDetails.manifest.tools" :key="tool.id" class="module-studio-detail-tool"><span v-if="tool.icon_data || tool.icon" class="module-studio-tool-icon"><img v-if="tool.icon_data" :src="tool.icon_data" alt="" /><AppIcon v-else-if="tool.icon" :name="`module-${tool.icon}`" /></span><div><strong>{{ moduleDisplayName(tool.name) }}</strong><small>{{ tool.category }} · {{ tool.id }}</small><p>{{ moduleDisplayName(tool.description) }}</p></div><div class="module-studio-tool-actions"><button v-if="store.tools.some((entry) => entry.id === tool.id)" class="secondary-button" type="button" @click="openTool(tool.id)">打开工具</button><button v-if="selectedStudioModule.builtin" class="secondary-button delete-action" type="button" :disabled="moduleStudioBusy || allToolsActionBusy" @click="deleteBuiltinTool(tool.id, moduleDisplayName(tool.name))">删除工具</button><button v-if="!selectedStudioModule.builtin" class="secondary-button delete-action" type="button" :disabled="moduleStudioBusy" @click="deleteInstalledTool(selectedStudioModule.module_id, tool.id, moduleDisplayName(tool.name))">删除工具</button></div></div>
-                      <div class="module-studio-detail-actions"><button class="primary-button" type="button" :disabled="moduleStudioBusy || moduleBusy" @click="beginModuleMetadataEdit">修改信息</button><button class="secondary-button" type="button" :disabled="moduleStudioBusy || moduleBusy" @click="moduleSourceEditing = true">编辑源码</button><button v-if="!selectedStudioModule.builtin && selectedModuleDetails.manifest.tools.length === 1 && selectedModuleDetails.manifest.tools[0]?.actions.length === 1 && selectedModuleDetails.manifest.platforms.every((platform) => platform === 'windows' || platform === 'android')" class="secondary-button" type="button" :disabled="moduleStudioBusy || moduleBusy" @click="loadModuleForEditing(selectedStudioModule.module_id)">编辑完整工具</button><button class="secondary-button" type="button" :disabled="moduleStudioBusy || moduleBusy" @click="exportInstalledModule(selectedStudioModule)">导出 .fftool</button><button v-if="selectedStudioModule.builtin" class="secondary-button" type="button" :disabled="moduleStudioBusy || moduleBusy || !selectedStudioModule.modified" @click="restoreBuiltinModule(selectedStudioModule)">恢复默认</button><button v-else-if="selectedModuleDetails.manifest.tools.length > 1" class="secondary-button delete-action" type="button" :disabled="moduleStudioBusy || moduleBusy" @click="removeModule(selectedStudioModule.module_id)">卸载工具</button></div>
+                      <dl class="module-studio-detail-grid">
+                        <div><dt><AppIcon name="edit" />作者</dt><dd>{{ selectedModuleDetails.manifest.author }}</dd></div>
+                        <div><dt><AppIcon name="module-lock" />许可证</dt><dd>{{ selectedModuleDetails.manifest.license === 'UNLICENSED' ? '无许可证' : selectedModuleDetails.manifest.license }}</dd></div>
+                        <div><dt><AppIcon name="module-terminal" />运行平台</dt><dd class="workspace-chips"><span v-for="platform in selectedModuleDetails.manifest.platforms" :key="platform" class="workspace-badge">{{ platform === 'windows' ? 'Windows' : platform === 'android' ? 'Android' : platform }}</span></dd></div>
+                        <div><dt><AppIcon name="module-shapes" />工具类型</dt><dd>{{ selectedModuleDetails.manifest.tools.some(tool => tool.runtime === 'browser') ? '网页工具' : '文本处理' }}</dd></div>
+                        <div><dt><AppIcon name="module-file" />清单版本</dt><dd>Manifest v{{ selectedModuleDetails.manifest.schema_version }}</dd></div>
+                        <div><dt><AppIcon name="module-globe" />联网来源</dt><dd :class="{ 'studio-network': selectedModuleDetails.manifest.network.hosts.length }"><template v-if="selectedModuleDetails.manifest.network.hosts.length">{{ selectedModuleDetails.manifest.network.hosts.map(host => host === 'https://*' ? '任意 HTTPS 来源' : host).join(' · ') }}</template><span v-else class="studio-no-network"><AppIcon name="check" />无需联网</span></dd></div>
+                      </dl>
+                      <h3 class="module-studio-detail-subtitle">包含的工具 <span class="workspace-badge">{{ selectedModuleDetails.manifest.tools.length }}</span></h3>
+                      <div class="studio-contained-tools">
+                      <div v-for="tool in selectedModuleDetails.manifest.tools" :key="tool.id" class="module-studio-detail-tool">
+                        <span class="module-studio-tool-icon"><img v-if="tool.icon_data" :src="tool.icon_data" alt="" /><AppIcon v-else :name="tool.icon ? 'module-' + tool.icon : 'module-text'" /></span>
+                        <div><strong>{{ moduleDisplayName(tool.name) }}</strong><small>{{ tool.category }} · {{ tool.id }}</small><p>{{ moduleDisplayName(tool.description) }}</p></div>
+                        <div v-if="store.tools.some(entry => entry.id === tool.id) && (!studioDetailView || selectedModuleDetails.manifest.tools.length > 1)" class="module-studio-tool-actions"><button :class="selectedStudioTool?.id === tool.id && !studioDetailView ? 'primary-button' : 'secondary-button'" type="button" class="workspace-icon-button" @click="openTool(tool.id)"><AppIcon name="play" />打开工具</button></div>
+                      </div>
+                      </div>
+                      <h3 v-if="studioDetailView" class="module-studio-detail-subtitle">管理</h3>
+                      <div :class="studioDetailView ? 'studio-management' : 'studio-danger-zone'">
+                        <template v-if="studioDetailView">
+                          <button type="button" :disabled="moduleStudioBusy || moduleBusy" @click="beginModuleMetadataEdit"><AppIcon name="edit" /><span>修改信息</span><AppIcon name="chevron-right" /></button>
+                          <button v-if="studioCanEditFull" type="button" :disabled="moduleStudioBusy || moduleBusy" @click="loadModuleForEditing(selectedStudioModule.module_id)"><AppIcon name="settings" /><span>编辑完整工具</span><AppIcon name="chevron-right" /></button>
+                          <button v-if="selectedStudioModule.builtin && selectedStudioModule.modified" type="button" :disabled="moduleStudioBusy || moduleBusy" @click="restoreBuiltinModule(selectedStudioModule)"><AppIcon name="sync" /><span>恢复默认</span><AppIcon name="chevron-right" /></button>
+                          <button type="button" :disabled="moduleStudioBusy || moduleBusy" @click="exportInstalledModule(selectedStudioModule)"><AppIcon name="export" /><span>导出 .fftool</span><AppIcon name="chevron-right" /></button>
+                        </template>
+                        <div v-if="!studioDetailView"><h3>{{ selectedStudioModule.builtin ? '删除内置工具' : selectedModuleDetails.manifest.tools.length === 1 ? '删除工具' : '删除或卸载' }}</h3>
+                        <p>{{ selectedStudioModule.builtin ? '可在工具管理中恢复内置工具。' : selectedModuleDetails.manifest.tools.length === 1 ? '删除包内唯一的工具会卸载整个工具包。' : '可逐个删除工具，或卸载工具包及其中所有工具。' }}</p></div>
+                        <div class="studio-delete-actions">
+                          <template v-for="tool in selectedModuleDetails.manifest.tools" :key="tool.id">
+                            <button v-if="selectedStudioModule.builtin" class="secondary-button delete-action" type="button" :disabled="moduleStudioBusy || allToolsActionBusy" @click="deleteBuiltinTool(tool.id, moduleDisplayName(tool.name))"><AppIcon v-if="studioDetailView" name="trash" /><span>删除工具<template v-if="studioDetailView">…</template></span><AppIcon v-if="studioDetailView" name="chevron-right" /></button>
+                            <button v-else class="secondary-button delete-action" type="button" :disabled="moduleStudioBusy" @click="deleteInstalledTool(selectedStudioModule.module_id, tool.id, moduleDisplayName(tool.name))"><AppIcon v-if="studioDetailView" name="trash" /><span>{{ selectedModuleDetails.manifest.tools.length === 1 ? '删除工具' : '删除「' + moduleDisplayName(tool.name) + '」' }}<template v-if="studioDetailView">…</template></span><AppIcon v-if="studioDetailView" name="chevron-right" /></button>
+                          </template>
+                          <button v-if="!selectedStudioModule.builtin && selectedModuleDetails.manifest.tools.length > 1" class="secondary-button delete-action" type="button" :disabled="moduleStudioBusy || moduleBusy" @click="removeModule(selectedStudioModule.module_id)"><AppIcon v-if="studioDetailView" name="trash" /><span>卸载工具包<template v-if="studioDetailView">…</template></span><AppIcon v-if="studioDetailView" name="chevron-right" /></button>
+                        </div>
+                      </div>
                     </template>
                   </template>
-                  <div v-else class="module-empty"><img class="module-studio-illustration" :src="selectionTool" alt="" /><strong>选择左侧的工具</strong><p>查看详细信息并进行管理。</p></div>
+                  <div v-else class="module-empty studio-package-empty"><img class="module-studio-illustration" :src="selectionTool" alt="" /><strong>选择左侧的工具</strong><p>查看详细信息并进行管理。</p></div>
                 </div>
               </div>
+              <Teleport to="body" :disabled="!studioMobile">
+                <div v-if="studioDetailView && selectedStudioModule && selectedModuleDetails && !moduleSourceEditing && !moduleMetadataEditing" class="workspace-action-bar studio-detail-mobile-actions">
+                  <button class="secondary-button workspace-icon-button" type="button" :disabled="moduleStudioBusy || moduleBusy" @click="moduleSourceEditing = true"><AppIcon name="module-code" />编辑源码</button>
+                  <button class="primary-button workspace-icon-button" type="button" :disabled="!selectedStudioTool" @click="selectedStudioTool && openTool(selectedStudioTool.id)"><AppIcon name="play" />打开工具</button>
+                </div>
+              </Teleport>
             </section>
-            <form id="studio-panel-create" class="module-panel module-studio-form module-studio-tab-panel" :class="{ 'panel-active': moduleStudioTab === 'create', 'panel-neighbor': swipePanelBetween(moduleStudioTabs, moduleStudioTab, moduleSwipeNeighbor, 'create') }" :inert="moduleStudioTab !== 'create' || undefined" :aria-hidden="moduleStudioTab !== 'create'" role="tabpanel" aria-labelledby="studio-tab-create" @submit.prevent="installModuleDraft">
-              <div class="module-panel-heading"><div class="module-create-title-row"><h2 id="studio-create-title">{{ loadedModuleManifest ? '编辑工具' : '创建工具' }}</h2><div class="module-studio-heading-actions"><button id="open-tool-author-skill" class="text-button" type="button" @click="openToolAuthorSkill">查看SKILL</button><button class="text-button" type="button" :disabled="moduleStudioBusy" @click="newModuleDraft">新建工具</button></div></div><p>选类型和模板，修改代码，预览后保存。</p></div>
-              <div class="tool-creation-kinds" role="group" aria-label="工具类型">
-                <button type="button" data-tool-kind="text" :class="{ selected: moduleCreationType === 'text' }" :aria-pressed="moduleCreationType === 'text'" :disabled="moduleStudioBusy" @click="setModuleCreationType('text')"><AppIcon name="module-text" /><span><strong>文本处理</strong><small>输入文字，运行后得到结果</small></span></button>
-                <button type="button" data-tool-kind="web" :class="{ selected: moduleCreationType === 'web' }" :aria-pressed="moduleCreationType === 'web'" :disabled="moduleStudioBusy" @click="setModuleCreationType('web')"><AppIcon name="module-globe" /><span><strong>网页工具</strong><small>自定义页面、联网、存储与文件处理</small></span></button>
+            <form id="studio-panel-create" class="module-studio-form module-studio-tab-panel" :data-create-step="studioCreateStep" :class="{ 'panel-active': moduleStudioTab === 'create', 'panel-neighbor': swipePanelBetween(moduleStudioTabs, moduleStudioTab, moduleSwipeNeighbor, 'create'), 'studio-preview-wide': studioPreviewWide }" :inert="moduleStudioTab !== 'create' || undefined" :aria-hidden="moduleStudioTab !== 'create'" role="tabpanel" aria-labelledby="studio-tab-create" novalidate @submit.prevent="submitStudioDraft">
+              <div v-if="!studioMobile" v-show="!studioPreviewWide" class="module-create-title-row studio-create-heading">
+                <div><h2 id="studio-create-title">{{ loadedModuleManifest ? '编辑工具' : '创建工具' }}</h2><span v-if="moduleDraftSaveNotice" class="workspace-badge" role="status">{{ moduleDraftSaveNotice }}<template v-if="studioDraftSavedTime"> · {{ studioDraftSavedTime }}</template></span></div>
+                <div class="module-studio-heading-actions">
+                  <button id="open-tool-author-skill" class="text-button" type="button" @click="openToolAuthorSkill"><AppIcon name="module-file" />编写指南</button>
+                  <button class="text-button" type="button" :disabled="moduleStudioBusy" @click="newModuleDraft"><AppIcon name="plus" />新建工具</button>
+                  <button class="secondary-button" type="button" :disabled="moduleStudioBusy" @click="exportModuleDraft"><AppIcon name="export" />导出 .fftool</button>
+                </div>
+                <button class="primary-button studio-desktop-save" type="submit" form="studio-panel-create" :disabled="moduleStudioBusy || moduleBusy">{{ moduleStudioBusy ? '检查中…' : '保存工具' }}</button>
               </div>
-              <div class="tool-template-picker"><label for="tool-template">从模板开始（可选）</label><select id="tool-template" v-model="moduleTemplateId"><option value="">选择一个模板</option><option v-for="template in moduleCreationTemplates" :key="template.id" :value="template.id">{{ template.name }}</option></select><button class="secondary-button" type="button" :disabled="!moduleTemplateId || moduleStudioBusy" @click="applyModuleTemplate">使用模板</button></div>
-              <p class="tool-draft-notice">两种类型分别保留草稿，修改会自动保存在本机。</p>
+              <nav class="workspace-segments studio-create-steps" aria-label="创建工具步骤">
+                <button v-for="(step, index) in studioCreateSteps" :id="'studio-step-' + step.id" :key="step.id" type="button" :aria-current="studioCreateStep === step.id ? 'step' : undefined" :disabled="studioCreateStepsLocked && step.id !== 'preview'" @click="setStudioCreateStep(step.id)" @keydown="onStudioCreateStepKey($event, index)"><AppIcon v-if="(step.id === 'info' && studioCreateStep !== 'info' && moduleCreationName.trim()) || (step.id === 'code' && studioCreateStep === 'preview' && moduleDraft.scripts.every(file => file.source.length))" name="check" /><span v-else>{{ index + 1 }}.</span> {{ step.label }}</button>
+              </nav>
+              <div class="studio-create-workspace">
+              <div class="studio-create-info">
+              <div class="module-panel studio-create-types">
+              <div class="studio-type-heading">
+                <h3>工具类型</h3>
+                <button v-if="studioMobile" class="text-button workspace-icon-button" type="button" :disabled="moduleStudioBusy" @click="newModuleDraft"><AppIcon name="plus" />新建工具</button>
+              </div>
+              <div class="tool-creation-kinds" role="group" aria-label="工具类型">
+                <button type="button" data-tool-kind="text" :class="{ selected: moduleCreationType === 'text' }" :aria-pressed="moduleCreationType === 'text'" :disabled="moduleStudioBusy" @click="setModuleCreationType('text')"><AppIcon name="module-text" /><span><strong>文本处理</strong><small>输入文字并输出结果</small></span><i class="kind-radio" aria-hidden="true"></i></button>
+                <button type="button" data-tool-kind="web" :class="{ selected: moduleCreationType === 'web' }" :aria-pressed="moduleCreationType === 'web'" :disabled="moduleStudioBusy" @click="setModuleCreationType('web')"><AppIcon name="module-globe" /><span><strong>网页工具</strong><small>自定义页面、联网与文件</small></span><i class="kind-radio" aria-hidden="true"></i></button>
+              </div>
+              <p class="tool-draft-notice">两种类型分别保留草稿。</p>
+              <div class="studio-template-heading">
+                <h3>从模板开始</h3>
+                <span v-if="studioMobile && moduleDraftSaveNotice" class="workspace-badge studio-mobile-draft" role="status">{{ studioDraftSavedTime ? studioAutoSaveLabel : moduleDraftSaveNotice === '已恢复本机草稿。' ? '已恢复草稿' : '草稿未保存' }}</span>
+              </div>
+              <div class="studio-template-grid" role="group" aria-label="从模板开始">
+                <button v-for="template in moduleCreationTemplates" :key="template.id" class="studio-template-card" :data-template="template.id" type="button" :aria-pressed="moduleTemplateId === template.id" :disabled="moduleStudioBusy" @click="applyModuleTemplate(template.id)">
+                  <AppIcon :name="studioTemplateIcons[template.id] || 'module-file'" /><span><strong>{{ template.name }}</strong><small>{{ template.description }}</small></span>
+                </button>
+              </div>
+              </div>
+              <div class="module-panel studio-create-basics"><h3>基本信息</h3>
               <div class="module-studio-fields">
                 <label>工具名称<input id="tool-creation-name" v-model="moduleCreationName" required maxlength="80" placeholder="给你的工具起个名字" /></label>
                 <label>所属功能分组<ViewportSelect v-model="moduleDraft.category" :options="moduleCategoryOptions.map((name) => ({ value: name, label: name }))" ariaLabel="所属功能分组" required /></label>
                 <label class="studio-field-wide">工具说明（可选）<textarea v-model="moduleDraft.description" maxlength="500" rows="2" placeholder="说明这个工具能做什么"></textarea></label>
-                <label v-if="moduleCreationType === 'web'" class="studio-field-wide">允许联网的 HTTPS 来源（可选）<textarea id="tool-network-hosts" v-model="moduleDraft.networkHosts" rows="2" spellcheck="false" placeholder="每行一个，例如 https://api.example.com"></textarea><small>最多 64 个来源，填写协议、域名及可选端口，不含路径；留空时禁止联网。宿主 request() 支持 GET/POST、自定义头与正文、流式响应，免浏览器 CORS；默认 15 秒/4 MiB，可设至 60 秒/16 MiB，请求体最多 16 MiB。普通 fetch 仍受浏览器跨域规则限制。</small></label>
-              </div>
-              <details class="tool-optional-icon"><summary>显示图标（可选）</summary>
+                <label v-if="moduleCreationType === 'web'" class="studio-field-wide">联网来源（可选）<textarea id="tool-network-hosts" v-model="moduleDraft.networkHosts" rows="2" spellcheck="false" placeholder="每行一个，例如 https://api.example.com"></textarea><small>最多 64 个 HTTPS 来源，填写域名和可选端口，留空时禁止联网。</small></label>
+              </div></div>
+              <div class="studio-disclosure-group">
+              <details class="module-panel workspace-disclosure tool-optional-icon"><summary><span class="workspace-glyph"><AppIcon name="module-image" /></span><span>显示图标</span><small>{{ selectedModuleIconLabel }}</small></summary>
               <fieldset class="module-studio-icon-picker"><legend>显示图标（可选）</legend>
                 <div ref="moduleIconPicker" class="module-studio-icon-select">
                   <button id="module-icon-trigger" ref="moduleIconTrigger" class="module-studio-icon-trigger" type="button" :aria-expanded="moduleIconMenuOpen" aria-controls="module-icon-options" :disabled="moduleStudioBusy" @click="moduleIconMenuOpen = !moduleIconMenuOpen">
@@ -4887,12 +5230,17 @@ onBeforeUnmount(() => {
                 <div class="module-studio-icon-actions"><button class="secondary-button" type="button" :disabled="moduleStudioBusy" @click="importModuleIcon">{{ moduleDraft.iconData ? '更换图标' : '导入 SVG 或图片' }}</button><small>支持 SVG、PNG、JPEG、WebP；导入时会缩放为内嵌 PNG。</small></div>
               </fieldset>
               </details>
-              <section v-if="moduleCreationType === 'web' && !moduleDraft.moduleId.startsWith('builtin.')" class="tool-resource-panel">
+              <details v-if="moduleCreationType === 'web' && !moduleDraft.moduleId.startsWith('builtin.')" class="module-panel workspace-disclosure tool-resource-panel">
+                <summary><span class="workspace-glyph"><AppIcon name="module-folder" /></span><span>独立资源</span><small>{{ (moduleDraft.resources ?? loadedModuleManifest?.resources ?? []).length }} 项</small></summary>
                 <div class="tool-resource-heading"><h3>独立资源</h3><button class="secondary-button" type="button" :disabled="moduleStudioBusy" @click="importModuleResource">导入资源</button></div>
                 <p class="module-hint">可导入 WASM、图片、字体、媒体和 Worker 脚本；单资源最多 96 MiB、最多 128 项，源码与资源共同占用每包 128 MiB 额度。资源随草稿保存在本机，并随工具包导出；同名文件会替换草稿中的资源。</p>
                 <ul v-if="(moduleDraft.resources ?? loadedModuleManifest?.resources)?.length" class="tool-resource-list"><li v-for="resource in (moduleDraft.resources ?? loadedModuleManifest?.resources ?? [])" :key="resource.path"><span><code>{{ resource.path }}</code><small>{{ (resource.size / 1048576).toFixed(2) }} MiB</small></span><button class="text-button" type="button" :disabled="moduleStudioBusy" @click="removeModuleResource(resource.path)">移除</button></li></ul>
-              </section>
-              <details class="tool-advanced-settings" :open="moduleAdvancedOpen" @toggle="moduleAdvancedOpen = ($event.target as HTMLDetailsElement).open"><summary>高级设置</summary>
+              </details>
+              <details v-if="moduleDraft.runtime !== 'web'" class="module-panel workspace-disclosure">
+                <summary><span class="workspace-glyph"><AppIcon name="module-shapes" /></span><span>适用内容</span><small>{{ moduleDraft.inputTypes.map(id => textInputTypes.find(item => item.id === id)?.label ?? id).join('、') || '未设置' }}</small></summary>
+                <fieldset class="tool-input-types"><legend class="sr-only">适用内容</legend><p class="module-hint">根据工具实际处理的内容选择；不勾选时不参与智能识别推荐。</p><label v-for="choice in textInputTypes" :key="choice.id"><input v-model="moduleDraft.inputTypes" type="checkbox" :value="choice.id" />{{ choice.label }}</label></fieldset>
+              </details>
+              <details class="module-panel workspace-disclosure tool-advanced-settings" :open="moduleAdvancedOpen" @toggle="moduleAdvancedOpen = ($event.target as HTMLDetailsElement).open"><summary><span class="workspace-glyph"><AppIcon name="settings" /></span><span>高级设置</span><small>v{{ moduleDraft.version }} · {{ moduleDraft.license }} · {{ moduleDraft.timeoutSeconds }} 秒</small></summary>
                 <p class="module-hint">已准备好默认值。修改已安装工具时，标识保持不变。</p>
                 <div class="module-studio-fields">
                   <label>工具包名称<input v-model="moduleDraft.name" maxlength="80" placeholder="默认与工具名称一致" /></label>
@@ -4909,28 +5257,57 @@ onBeforeUnmount(() => {
                   <label v-if="moduleDraft.runtime !== 'web'">操作 ID<input v-model="moduleDraft.actionId" maxlength="40" spellcheck="false" /><small>供 JS 的 action 参数识别操作；创建后尽量保持不变，例如 run。</small></label>
                   <label v-if="moduleDraft.runtime !== 'web'">按钮文字<input v-model="moduleDraft.actionLabel" maxlength="40" /></label>
                   <label>入口文件<input v-model="moduleDraft.entry" maxlength="120" spellcheck="false" /></label>
-                  <label v-for="(script, index) in moduleDraft.scripts" :key="index">文件 {{ index + 1 }} 路径<input v-model="script.path" maxlength="120" spellcheck="false" :placeholder="script.path.endsWith('.html') ? '如：index.html' : script.path.endsWith('.css') ? '如：style.css、css/style.css' : '如：main.js、js/main.js'" /><small>{{ script.path.endsWith('.html') ? '如：index.html' : script.path.endsWith('.css') ? '如：style.css、css/style.css' : '如：main.js、js/main.js' }}</small><button v-if="moduleDraft.runtime === 'quickjs' && moduleDraft.scripts.length > 1" class="text-button delete-action" type="button" @click="moduleDraft.scripts.splice(index, 1); moduleScriptIndex = 0">移除文件</button></label>
+                  <label v-for="(script, index) in moduleDraft.scripts" :key="index">文件 {{ index + 1 }} 路径<input v-model="script.path" maxlength="120" spellcheck="false" :placeholder="script.path.endsWith('.html') ? '如：index.html' : script.path.endsWith('.css') ? '如：style.css、css/style.css' : '如：main.js、js/main.js'" /><small>{{ script.path.endsWith('.html') ? '如：index.html' : script.path.endsWith('.css') ? '如：style.css、css/style.css' : '如：main.js、js/main.js' }}</small><button v-if="canRemoveModuleScript(script)" class="text-button delete-action" type="button" :disabled="moduleStudioBusy" @click="removeModuleScript(script)">移除文件</button></label>
                 </div>
                 <fieldset class="module-studio-platforms"><legend>运行平台</legend><label><input v-model="moduleDraft.windows" type="checkbox" />Windows</label><label><input v-model="moduleDraft.android" type="checkbox" />Android</label></fieldset>
-                <fieldset v-if="moduleDraft.runtime !== 'web'" class="tool-input-types"><legend>适用内容（智能识别推荐）</legend><p class="module-hint">根据工具实际处理的内容选择；不勾选时不参与推荐。纯文本工具会自动加入自动化步骤。</p><label v-for="choice in textInputTypes" :key="choice.id"><input v-model="moduleDraft.inputTypes" type="checkbox" :value="choice.id" />{{ choice.label }}</label></fieldset>
-                <button v-if="moduleDraft.runtime === 'quickjs'" class="text-button" type="button" :disabled="moduleDraft.scripts.length >= 16 || moduleStudioBusy" @click="addModuleScript">添加 JS 文件</button>
               </details>
-              <div class="module-studio-section-title"><h3>代码</h3></div>
-              <p v-if="moduleDraft.runtime === 'web'" class="module-hint">网页源码按 UTF-8 字节计数：单文件最多 8 MiB，合计 32 MiB，最多 128 个文件。</p>
-              <div class="tool-code-tabs" role="group" aria-label="代码文件"><button v-for="(script, index) in moduleDraft.scripts" :key="index" type="button" :class="{ selected: moduleScriptIndex === index }" :aria-pressed="moduleScriptIndex === index" @click="moduleScriptIndex = index">{{ moduleScriptLabel(script.path) }}</button></div>
-              <div v-if="moduleActiveScript" class="module-studio-script tool-code-editor"><label>{{ moduleScriptLabel(moduleActiveScript.path) }}<textarea id="tool-source-editor" v-model="moduleActiveScript.source" spellcheck="false" rows="12" :aria-label="`${moduleScriptLabel(moduleActiveScript.path)} 源码`"></textarea></label></div>
-              <p v-if="moduleDraft.runtime === 'web'" class="module-hint">HTML 写页面，CSS 写样式，JS 导出 <code>mount(context)</code>。支持 DOM、WebAssembly；任务与 Worker 默认各并发 4 个，可分别配置至 8 个，等待队列各最多 128 项。<code>tasks.run()</code> 的回调仍在主线程，较长计算实际放到 Worker。持久与会话存储各最多 1 MiB，重要保存等待 <code>storage.flush()</code>。整文件读取和保存各最多 32 MiB，仍受清单中较小的输入/输出额度限制；文件句柄分块处理最多 2 GiB，一次最多选 64 个文件，活动句柄最多 128 个。长任务默认 30 分钟、最高 2 小时，可取消。独立资源使用 resources 接口读取。</p>
-              <p v-else class="module-hint">JS 导出 <code>run(input, action)</code>，输入和结果均为 <code>{ text: string }</code>。文本处理在本地运行；联网或交互页面可使用网页工具模板。</p>
-              <div class="module-studio-actions"><button class="secondary-button" type="button" :disabled="moduleStudioBusy || modulePreviewBusy" @click="previewModuleDraft">{{ modulePreviewBusy ? '正在运行…' : moduleDraft.runtime === 'web' ? '预览网页工具' : '试运行' }}</button><button class="secondary-button" type="button" :disabled="moduleStudioBusy" @click="exportModuleDraft">导出 .fftool</button><button class="primary-button" type="submit" :disabled="moduleStudioBusy || moduleBusy">{{ moduleStudioBusy ? '检查中…' : '保存工具' }}</button></div>
-              <section v-if="modulePreviewOpen" class="module-studio-preview" aria-label="工具预览">
-                <div class="module-studio-preview-heading"><h3>{{ moduleDraft.runtime === 'web' ? '网页预览' : '文本试运行' }}</h3><button class="text-button" type="button" @click="closeModulePreview">关闭预览</button></div>
-                <p>预览不安装工具，不记录最近使用；修改代码会关闭预览。</p>
-                <div v-if="moduleDraft.runtime === 'web' && modulePreviewFileStatus.message" class="web-tool-controls"><p class="web-file-status" :class="{ error: modulePreviewFileStatus.code && modulePreviewFileStatus.code !== 'FILE_CANCELED' }" role="status">{{ modulePreviewFileStatus.message }}</p><button v-if="modulePreviewFileStatus.busy" class="secondary-button" type="button" @click="cancelWebToolFiles">取消当前操作</button></div>
-                <div v-if="moduleDraft.runtime !== 'web'" class="tool-text-preview"><label>输入<textarea v-model="modulePreviewInput" rows="4" @input="cancelModulePreviewRun"></textarea></label><div class="tool-preview-actions"><button class="secondary-button" type="button" :disabled="modulePreviewBusy" @click="previewModuleDraft">运行</button><button v-if="modulePreviewBusy" class="text-button" type="button" @click="cancelModulePreviewRun">取消运行</button></div><label>结果<textarea :value="modulePreviewOutput" rows="4" readonly></textarea></label></div>
-                <div v-if="moduleDraft.runtime === 'web'" ref="modulePreviewContainer" class="web-tool-container" :aria-busy="modulePreviewBusy" aria-label="工具预览页面"></div>
+              </div>
+              </div>
+              <div class="studio-create-work">
+              <section class="module-panel studio-create-code" aria-label="代码">
+                <ToolDraftCode v-if="moduleActiveScript" v-model="moduleActiveScript.source" :path="moduleActiveScript.path" :expanded="studioCodeExpanded" :mobile="studioMobile" :active="moduleStudioTab === 'create' && (!studioMobile || studioCreateStep === 'code')" @expand="setStudioCodeExpanded" @keyboard="studioCodeKeyboard = $event">
+                  <template #files>
+                    <div class="tool-code-tabs" role="group" aria-label="代码文件">
+                      <div v-for="(script, index) in moduleDraft.scripts" :key="index" class="studio-script-tab-item">
+                        <button class="studio-script-tab" type="button" :class="{ selected: moduleScriptIndex === index }" :aria-pressed="moduleScriptIndex === index" :title="script.path" @click="moduleScriptIndex = index"><span>{{ script.path || '未命名文件' }}</span></button>
+                        <button v-if="!studioMobile && canRemoveModuleScript(script)" class="studio-script-remove" type="button" :aria-label="'删除 ' + (script.path || '未命名文件')" :title="'删除 ' + (script.path || '未命名文件')" :disabled="moduleStudioBusy" @click="removeModuleScript(script)"><AppIcon name="close" /></button>
+                      </div>
+                      <button v-if="moduleDraft.runtime === 'quickjs'" type="button" :disabled="moduleDraft.scripts.length >= 16 || moduleStudioBusy" @click="addModuleScript"><AppIcon name="plus" /> <span>添加文件</span></button>
+                    </div>
+                  </template>
+                  <template #help>
+                <details class="workspace-disclosure studio-api-help">
+                  <summary>API 说明</summary>
+                  <p v-if="moduleDraft.runtime === 'web'" class="module-hint">HTML 写页面，CSS 写样式，JS 导出 <code>mount(context)</code>。源码单文件最多 8 MiB、合计 32 MiB。支持 Worker、文件句柄、独立资源与持久存储。联网来源、请求限额及接口用法见编写指南。</p>
+                  <p v-else class="module-hint">导出 <code>run(input, action)</code>。输入和结果均为 <code>{ text: string }</code>。文本处理在本机运行。</p>
+                </details>
+                  </template>
+                </ToolDraftCode>
+              </section>
+              <WebToolPreviewPanel v-if="moduleDraft.runtime === 'web'" class="studio-create-preview" aria-label="工具预览" :open="modulePreviewOpen" :disabled="moduleStudioBusy || modulePreviewBusy" @preview="previewModuleDraft" @fullscreen="openModuleFullscreenPreview" @close="closeModulePreview">
+                <div v-if="modulePreviewFileStatus.message" class="web-tool-controls"><p class="web-file-status" :class="{ error: modulePreviewFileStatus.code && modulePreviewFileStatus.code !== 'FILE_CANCELED' }" role="status">{{ modulePreviewFileStatus.message }}</p><button v-if="modulePreviewFileStatus.busy" class="secondary-button" type="button" @click="cancelWebToolFiles">取消当前操作</button></div>
+                <div v-if="modulePreviewOpen" ref="modulePreviewContainer" class="web-tool-container" :aria-busy="modulePreviewBusy" aria-label="工具预览页面"></div>
+                <p v-if="modulePreviewBusy" class="editor-status" role="status">正在运行预览…</p>
+                <p v-if="modulePreviewError" class="editor-status error" role="alert">{{ modulePreviewError }}</p>
+              </WebToolPreviewPanel>
+              <section v-else class="module-studio-preview studio-create-preview" aria-label="工具预览">
+                <div class="module-studio-preview-heading">
+                  <h3>试运行</h3>
+                  <div class="workspace-inline-actions">
+                    <button class="workspace-soft-button workspace-icon-button" type="button" :disabled="moduleStudioBusy || modulePreviewBusy" @click="previewModuleDraft"><AppIcon name="play" />{{ modulePreviewBusy ? '正在运行…' : '试运行' }}</button>
+                    <button v-if="modulePreviewOpen" class="text-button" type="button" @click="closeModulePreview">关闭预览</button>
+                  </div>
+                </div>
+                <p>输入与结果仅用于本次试运行。</p>
+                <div class="tool-text-preview">
+                  <label>输入<textarea v-model="modulePreviewInput" rows="4" @input="cancelModulePreviewRun"></textarea></label>
+                  <label><span>结果 <small v-if="modulePreviewTime !== null" class="workspace-badge">{{ modulePreviewTime }} ms</small></span><textarea :value="modulePreviewOutput" rows="4" readonly></textarea></label>
+                </div>
                 <p v-if="modulePreviewBusy" class="editor-status" role="status">正在运行预览…</p>
                 <p v-if="modulePreviewError" class="editor-status error" role="alert">{{ modulePreviewError }}</p>
               </section>
+              </div>
+              </div>
             </form>
             </div>
             </div>
@@ -5022,23 +5399,61 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-else-if="page === 'customTool'" class="content-section first-section custom-tool-page" aria-label="自动化工具编辑">
-          <form id="custom-tool-form" class="module-panel custom-tool-form" @submit.prevent="saveCustomTool">
-            <fieldset class="custom-tool-fields" :disabled="customSaving">
-              <p class="muted">按顺序运行内置或创建的纯文本工具，最多 8 步。新安装的文本工具会自动出现在列表中；网页工具和依赖浏览器界面的工具不参与串联。定义保存在本机，输入与结果不会保存。</p>
-              <label for="custom-name">名称</label><input id="custom-name" v-model="customForm.name" required maxlength="80" placeholder="例如：解码后格式化 JSON" />
-              <label for="custom-description">描述（可选）</label><input id="custom-description" v-model="customForm.description" maxlength="500" />
-              <fieldset class="automation-icon-field"><legend>工具图标</legend><div class="automation-icon-row"><span class="automation-icon-preview"><img v-if="customForm.icon_data" :src="customForm.icon_data" alt="图标预览" /><AppIcon v-else :name="customForm.icon ? `module-${customForm.icon}` : 'automation'" /></span><div><ViewportSelect id="custom-icon" v-model="customIconValue" :disabled="customSaving || customIconLoading" :options="moduleIconOptions.map(choice => ({ value: choice.id, label: choice.id ? choice.label : (customForm.icon_data ? '已导入图片' : '默认自动化图标') }))" ariaLabel="选择内置图标" /><div class="automation-icon-actions"><button class="secondary-button" type="button" :disabled="customSaving || customIconLoading" @click="importCustomIcon">{{ customIconLoading ? '正在导入…' : customForm.icon_data ? '更换图片' : '导入 SVG 或图片' }}</button><button v-if="customForm.icon_data" class="text-button" type="button" :disabled="customSaving || customIconLoading" @click="customForm.icon_data = null">移除图片</button></div></div></div><p class="module-hint">可使用内置图标，或导入 SVG、PNG、JPEG、WebP（最多 1 MiB）；图标随自动化保存在本机，并可通过设备同步传递。</p></fieldset>
-              <template v-if="managedGroupsFor('home').some((group) => group.id !== HOME_OTHER_GROUP)"><label for="custom-group">工具所属分组</label><ViewportSelect id="custom-group" v-model="customFormGroup" :options="[{ value: HOME_OTHER_GROUP, label: '未分组' }, ...managedGroupsFor('home').filter((group) => group.id !== HOME_OTHER_GROUP).map((group) => ({ value: group.id, label: group.name }))]" ariaLabel="工具所属分组" /></template>
-              <label for="custom-tags">标签（可选，逗号分隔）</label><input id="custom-tags" v-model="customTagsText" placeholder="编码, JSON" />
-              <div class="custom-steps-heading"><strong>处理步骤</strong><button class="text-button" type="button" :disabled="customForm.steps.length >= 8" @click="customForm.steps.push(newCustomStep())">添加步骤</button></div>
-              <div v-for="(step, index) in customForm.steps" :key="index" class="custom-step"><span class="custom-step-number">{{ index + 1 }}</span><ViewportSelect :model-value="step.tool_id" :options="availableSteps.map((tool) => ({ value: tool.id, label: tool.name }))" :ariaLabel="`第 ${index + 1} 步工具`" @update:modelValue="(value) => { step.tool_id = value; changeCustomStepTool(index) }" /><select v-model="step.action" :aria-label="`第 ${index + 1} 步操作`"><option v-for="action in availableSteps.find((tool) => tool.id === step.tool_id)?.actions ?? []" :key="action.id" :value="action.id">{{ action.label }}</option></select><button type="button" :disabled="index === 0" :aria-label="`上移第 ${index + 1} 步`" @click="moveCustomStep(index, -1)">↑</button><button type="button" :disabled="index === customForm.steps.length - 1" :aria-label="`下移第 ${index + 1} 步`" @click="moveCustomStep(index, 1)">↓</button><button type="button" :disabled="customForm.steps.length === 1" :aria-label="`删除第 ${index + 1} 步`" @click="customForm.steps.splice(index, 1)">×</button></div>
-              <p v-if="customError" class="error-text" role="alert">{{ customError }}</p>
+          <form id="custom-tool-form" class="custom-tool-form" @submit.prevent="saveCustomTool">
+            <fieldset class="custom-tool-fields automation-workspace" :disabled="customSaving">
+              <div class="module-panel automation-identity">
+                <div class="workspace-heading"><h2>基本信息</h2></div>
+                <button v-if="studioMobile" class="workspace-glyph automation-icon-trigger" type="button" aria-label="编辑自动化图标" aria-haspopup="dialog" aria-controls="automation-icon-options" @click="customIconDialog?.showModal()">
+                  <img v-if="customForm.icon_data" :src="customForm.icon_data" alt="" /><AppIcon v-else :name="customForm.icon ? 'module-' + customForm.icon : 'automation'" />
+                  <span><AppIcon name="edit" /></span>
+                </button>
+                <Teleport to="body" :disabled="!studioMobile">
+                  <dialog v-if="studioMobile" id="automation-icon-options" ref="customIconDialog" class="workspace-sheet" aria-labelledby="automation-icon-heading" @click.self="customIconDialog?.close()">
+                    <div class="workspace-sheet-body"><div class="workspace-heading"><h2 id="automation-icon-heading">工具图标</h2><button class="workspace-quiet-icon" type="button" aria-label="关闭图标选择" autofocus @click="customIconDialog?.close()"><AppIcon name="close" /></button></div><div id="automation-icon-slot"></div></div>
+                  </dialog>
+                </Teleport>
+                <Teleport to="#automation-icon-slot" :disabled="!studioMobile" defer>
+                  <fieldset class="automation-icon-field" :disabled="customSaving">
+                    <legend class="sr-only">工具图标</legend>
+                    <div class="automation-icon-row">
+                      <button v-if="!studioMobile" class="automation-icon-preview" type="button" aria-label="编辑自动化图标" @click="focusCustomIcon"><img v-if="customForm.icon_data" :src="customForm.icon_data" alt="" /><AppIcon v-else :name="customForm.icon ? 'module-' + customForm.icon : 'automation'" /></button>
+                      <div class="automation-icon-controls"><ViewportSelect id="custom-icon" v-model="customIconValue" :disabled="customSaving || customIconLoading" :options="moduleIconOptions.map(choice => ({ value: choice.id, label: choice.id ? choice.label : (customForm.icon_data ? '已导入图片' : '默认自动化图标') }))" ariaLabel="选择内置图标" />
+                        <button class="secondary-button workspace-icon-button" type="button" :disabled="customSaving || customIconLoading" @click="importCustomIcon"><AppIcon name="import" />{{ customIconLoading ? '正在导入…' : customForm.icon_data ? '更换图片' : '导入图片' }}</button>
+                        <button v-if="customForm.icon_data" class="text-button" type="button" :disabled="customSaving || customIconLoading" @click="customForm.icon_data = null">移除图片</button>
+                        <p class="module-hint">SVG、PNG、JPEG 或 WebP，最多 1 MiB</p>
+                      </div>
+                    </div>
+                    <p v-if="studioMobile && customError" class="error-text" role="alert">{{ customError }}</p>
+                  </fieldset>
+                </Teleport>
+                <div class="automation-identity-name"><label for="custom-name">名称</label><input id="custom-name" v-model="customForm.name" required maxlength="80" placeholder="例如：解码后格式化 JSON" /></div>
+                <details class="workspace-disclosure automation-identity-settings" :open="!studioMobile">
+                  <summary>描述、分组与标签 <small>{{ [customGroupLabel, ...customTags].join(' · ') }}</small></summary>
+                  <label for="custom-description">描述（可选）</label><textarea id="custom-description" v-model="customForm.description" maxlength="500" rows="2" />
+                  <template v-if="managedGroupsFor('home').some((group) => group.id !== HOME_OTHER_GROUP)">
+                    <label for="custom-group">工具所属分组</label>
+                    <ViewportSelect id="custom-group" v-model="customFormGroup" :options="[{ value: HOME_OTHER_GROUP, label: '未分组' }, ...managedGroupsFor('home').filter((group) => group.id !== HOME_OTHER_GROUP).map((group) => ({ value: group.id, label: group.name }))]" ariaLabel="工具所属分组" />
+                  </template>
+                  <label for="custom-tags">标签（可选，逗号分隔）</label>
+                  <input id="custom-tags" v-model="customTagsText" placeholder="编码, JSON" />
+                  <div v-if="customTags.length" class="workspace-chips automation-tags">
+                    <button v-for="tag in customTags" :key="tag" class="workspace-chip" type="button" :aria-label="'移除标签 ' + tag" @click="customTagsText = customTags.filter(item => item !== tag).join(', ')">{{ tag }} ×</button>
+                  </div>
+                </details>
+              </div>
+              <AutomationSteps ref="automationSteps" :steps="customForm.steps" :tools="availableSteps" :recent="store.recent" @change="customForm.steps = $event" @add="customForm.steps.push(newCustomStep())" />
+              <AutomationTrial :default-open="!studioMobile" :steps="customForm.steps" :tools="availableSteps" />
             </fieldset>
-            <div class="custom-tool-actions"><button class="secondary-button" type="button" @click="closeCustomToolPage" :disabled="customSaving">取消</button><button class="primary-button" type="submit" :disabled="customSaving || customIconLoading">{{ customSaving ? '保存中…' : '保存工具' }}</button></div>
+            <p v-if="customError" class="error-text" role="alert">{{ customError }}</p>
+            <div class="workspace-action-bar custom-tool-actions">
+              <span class="automation-status">{{ customFlowValid ? '✓ ' + customForm.steps.length + ' 个步骤可串联 · 定义保存在本机' : '请选择每个步骤的工具和操作' }}</span>
+              <button class="secondary-button" type="button" @click="closeCustomToolPage" :disabled="customSaving">取消</button>
+              <button class="primary-button" type="submit" :disabled="customSaving || customIconLoading || !customFlowValid">{{ customSaving ? '保存中…' : '保存工具' }}</button>
+            </div>
           </form>
         </section>
 
-        <SmartDetectionPage v-else-if="page === 'detection'" :value="detectValue" :results="detectResults" :message="detectMessage" :error="detectionError" :detecting="detecting" :selecting="detectionSelecting" :pasting="detectionPasting" :from-clipboard="detectedFromClipboard" @input="setDetectionValue" @detect="detect" @clear="setDetectionValue('')" @paste="pasteDetection" @select="useDetection" />
+        <SmartDetectionPage v-else-if="page === 'detection'" :value="detectValue" :tools="store.allTools" :results="detectResults" :message="detectMessage" :error="detectionError" :detecting="detecting" :selecting="detectionSelecting" :pasting="detectionPasting" :from-clipboard="detectedFromClipboard" @input="setDetectionValue" @detect="detect" @clear="setDetectionValue('')" @paste="pasteDetection" @select="useDetection" />
         <ToolAuthorSkillPage v-else-if="page === 'toolAuthorSkill'" :html="toolAuthorSkillHtml" :loading="toolAuthorSkillLoading" :error="toolAuthorSkillError" @retry="loadToolAuthorSkill" />
         <section v-else-if="page === 'deviceSync'" class="content-section first-section" aria-label="设备同步"><DeviceSync @applying="deviceSyncApplying = $event" @applied="refreshSyncedData" @finished="finishDeviceSync" /></section>
 
@@ -5180,6 +5595,14 @@ onBeforeUnmount(() => {
     </dialog>
     <Transition name="toast-pop"><div v-if="toast" ref="toastElement" class="toast" role="status" popover="manual">{{ toast }}</div></Transition>
   </div>
+  <Teleport :to="studioKeyboardActions ? '#studio-ime-actions' : 'body'" defer>
+    <div v-show="studioMobile && page === 'moduleStudio' && moduleStudioTab === 'create'" :inert="searchOpen || sidebarOpen" class="workspace-action-bar studio-create-actions" @pointerdown="studioKeyboardActions && $event.preventDefault()">
+      <div v-show="studioCreateStep === 'code' && !studioKeyboardActions" id="studio-docked-symbols"></div>
+      <button class="secondary-button workspace-icon-button studio-create-export" type="button" aria-label="导出 .fftool" title="导出 .fftool" :disabled="moduleStudioBusy" @click="exportModuleDraft"><AppIcon name="export" /><span class="studio-create-export-label">导出 .fftool</span></button>
+      <button v-if="studioCreateStep !== 'preview'" class="secondary-button studio-create-next" type="button" :disabled="moduleStudioBusy || modulePreviewBusy" @click="studioCreateStep === 'info' ? setStudioCreateStep('code') : previewModuleDraft()">{{ studioCreateStep === 'info' ? '下一步：代码' : moduleDraft.runtime === 'web' ? '窗口预览' : '试运行' }}</button>
+      <button v-if="studioMobile" class="primary-button" type="submit" form="studio-panel-create" :disabled="moduleStudioBusy || moduleBusy">{{ moduleStudioBusy ? '检查中…' : '保存工具' }}</button>
+    </div>
+  </Teleport>
   <Teleport to="body">
     <div v-if="webToolOpening && startupReady && !shortcutOpening && !showMobileSplash" class="web-tool-opening-cover" role="status" aria-label="正在打开网页工具" aria-busy="true"><span v-if="webToolLoadingVisible">正在打开网页工具…</span></div>
     <WebToolFullscreenControls ref="fullscreenControls" :active="toolFullscreen && !webToolOpening" :mobile="!isWindowsApp && isMobileLayout()" :initial-hint="initialFullscreenHint" @exit="leaveToolFullscreen" />

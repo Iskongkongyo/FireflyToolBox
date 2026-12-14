@@ -1,4 +1,5 @@
-type ShellState = { top: number; bottom: number; shortcutPending: boolean; cutoutTop?: number; cutoutRight?: number }
+type ShellInsets = { top: number; bottom: number; cutoutTop?: number; cutoutRight?: number; keyboardBottom?: number }
+type ShellState = ShellInsets & { shortcutPending: boolean }
 
 // These adapters exist only in the app's main JS document. The native endpoint
 // independently checks the sender origin and isMainFrame on every request.
@@ -37,16 +38,20 @@ export async function initializeAndroidShell() {
   }
   const notify = (operation: string, value: boolean) => { void request(operation, value).catch(error => console.error(error)) }
   window.addEventListener('firefly:insets', event => {
-    const insets = (event as CustomEvent<{ top: number; bottom: number }>).detail
+    const insets = (event as CustomEvent<ShellInsets>).detail
     if (insets && Number.isFinite(insets.top) && insets.top >= 0 && Number.isFinite(insets.bottom) && insets.bottom >= 0) {
       state.top = insets.top
       state.bottom = insets.bottom
-      const extra = insets as typeof insets & { cutoutTop?: number; cutoutRight?: number }
-      if (Number.isFinite(extra.cutoutTop) && extra.cutoutTop! >= 0) state.cutoutTop = extra.cutoutTop
-      if (Number.isFinite(extra.cutoutRight) && extra.cutoutRight! >= 0) state.cutoutRight = extra.cutoutRight
+      if (typeof insets.cutoutTop === 'number' && Number.isFinite(insets.cutoutTop) && insets.cutoutTop >= 0) state.cutoutTop = insets.cutoutTop
+      if (typeof insets.cutoutRight === 'number' && Number.isFinite(insets.cutoutRight) && insets.cutoutRight >= 0) state.cutoutRight = insets.cutoutRight
+      if (typeof insets.keyboardBottom === 'number' && Number.isFinite(insets.keyboardBottom) && insets.keyboardBottom >= 0) state.keyboardBottom = insets.keyboardBottom
     }
   })
-  window.FireflyInsets = { top: () => state.top, bottom: () => state.bottom, cutoutTop: () => state.cutoutTop ?? 0, cutoutRight: () => state.cutoutRight ?? 0 }
+  window.FireflyInsets = {
+    top: () => state.top, bottom: () => state.bottom,
+    cutoutTop: () => state.cutoutTop ?? 0, cutoutRight: () => state.cutoutRight ?? 0,
+    keyboardBottom: () => state.keyboardBottom ?? 0,
+  }
   window.FireflyShortcutLaunch = { hasPendingLaunch: () => state.shortcutPending }
   window.FireflyAppearance = { setDark: dark => notify('setDark', dark) }
   window.FireflyNavigation = { setBackEnabled: enabled => notify('setBackEnabled', enabled) }

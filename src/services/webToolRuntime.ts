@@ -5,6 +5,7 @@ import type { WebFileHost } from './webToolNativeFiles'
 import appManifest from '../../package.json'
 import { createWebHttpHost } from './webToolHttp'
 import { readWebToolBudgets, webToolMountTimeout } from './webToolBudgets'
+import { createWebToolDropHost } from './webToolDrop'
 
 export type WebToolOptions = {
   moduleId: string; scriptName?: string; html: string; css: string; script: string
@@ -12,6 +13,7 @@ export type WebToolOptions = {
   resourceModuleId?: string; resources?: { path: string; size: number; sha256: string }[]
   resourceDraftId?: string
   files?: WebFileHost
+  fileDropEnabled?: boolean
   openFile: (extensions: string[], maxBytes: number, signal: AbortSignal, progress: WebFileProgress) => Promise<{ name: string; bytes: Uint8Array; mimeType: string } | null>
   saveFile: (name: string, bytes: Uint8Array, signal: AbortSignal, progress: WebFileProgress) => Promise<boolean>
   hashFile?: (algorithm: string, signal: AbortSignal, progress: WebFileProgress, onProgress: (value: { processed: number; total?: number | null }) => void) => Promise<{ name: string; size: number; algorithm: string; digest: string } | null>
@@ -68,8 +70,8 @@ export function createWebToolSession(container: HTMLElement, options: WebToolOpt
   frame.setAttribute('referrerpolicy', 'no-referrer')
   frame.className = 'web-tool-frame'
   const appOrigin = window.location.origin
-  const runtimeScripts = ['tool-storage.js', 'web-tool-safety.js', 'web-tool-layout.js', 'web-tool-assets.js', 'web-tool-tasks.js', 'web-tool-http.js', 'web-tool-presentation.js', 'web-tool-runner.js']
-    .map(name => `<script src="${appOrigin}/${name}?v=${encodeURIComponent(appManifest.version)}&runtime=fullscreen-2"></script>`).join('')
+  const runtimeScripts = ['tool-storage.js', 'web-tool-safety.js', 'web-tool-layout.js', 'web-tool-drop.js', 'web-tool-assets.js', 'web-tool-tasks.js', 'web-tool-http.js', 'web-tool-presentation.js', 'web-tool-runner.js']
+    .map(name => `<script src="${appOrigin}/${name}?v=${encodeURIComponent(appManifest.version)}&runtime=pc-file-drop-1"></script>`).join('')
   const sources = options.networkHosts.map(host => host === 'https://*' ? 'https://*:*' : host)
   const connect = sources.length
     ? [...sources, ...sources.map(host => host.replace(/^https:/, 'wss:'))].join(' ') : ''
@@ -110,6 +112,8 @@ export function createWebToolSession(container: HTMLElement, options: WebToolOpt
   let lastWebsiteOpened = -Infinity
   const status = (value: WebFileStatus) => { if (!closed) options.onFileStatus?.(value) }
   const send = (value: Record<string, unknown>, transfer: Transferable[] = []) => { if (!closed) frame.contentWindow?.postMessage({ id, ...value }, '*', transfer) }
+  const drops = createWebToolDropHost({ frame,run:id,files:options.files,enabled:options.fileDropEnabled === true,
+    ready:() => mounted && !closed, blocked:() => !!nativeFileLease, send,status })
   const http = createWebHttpHost(options.networkHosts, send)
   const onViewportResize = () => {
     if (fullscreen) frame.style.height = `${Math.ceil(viewportHeight())}px`
@@ -301,7 +305,8 @@ export function createWebToolSession(container: HTMLElement, options: WebToolOpt
         await nativeReady
         if (controller.signal.aborted || closed) return
         const progress: WebFileProgress = stage => status({busy:true,stage,message:stage === 'selecting' ? '正在选择文件…' : stage === 'reading' ? '正在分块读取…' : '正在写入处理结果…'})
-        const result = await options.files.request(id,kind,data,controller.signal,progress)
+        const result = kind === 'acceptDrop' ? await drops.accept(data,controller.signal)
+          : await options.files.request(id,kind,data,controller.signal,progress)
         reply(result)
       }
     })().catch(error => reply(undefined,describeWebFileError(error))).finally(() => {
@@ -316,11 +321,12 @@ export function createWebToolSession(container: HTMLElement, options: WebToolOpt
     if (data.type === 'ready' && !started) {
       started = true
       send({ type: 'mount', html: options.html, css: options.css, script: options.script, hook, scriptBudgets,
-        resources: options.resources ?? [], filesAvailable: !!options.files,
+        resources: options.resources ?? [], filesAvailable: !!options.files, fileDropAvailable:drops.enabled,
         viewportHeight: viewportHeight(), font: getComputedStyle(container).font, textColor: getComputedStyle(container).color,
         theme: document.documentElement.dataset.theme, accent: getComputedStyle(document.documentElement).getPropertyValue('--accent'),
         scriptName: options.scriptName ?? 'main.js', storage: storage.read() })
     } else if (data.id !== id) return
+    else if (typeof data.type === 'string' && ['fileDropTarget','fileDropRelease','fileDropReceived','fileDropError'].includes(data.type)) drops.message(data)
     else if (data.type === 'layout') { applyHeight(data.height); alignContent(data.left, data.width) }
     else if (data.type === 'presentation' && fullscreen && (data.action === 'exit' || data.action === 'reveal')) options.onPresentation?.(data.action)
     else if (data.type === 'focus') { pendingFocus = { top: data.top, bottom: data.bottom }; scheduleLayout() }
@@ -393,7 +399,7 @@ export function createWebToolSession(container: HTMLElement, options: WebToolOpt
   window.visualViewport?.addEventListener('resize', onViewportResize)
   void Promise.resolve(nativeReady).then(initializeFrame).catch(() => {})
   return {
-    frame, ready,
+    frame, ready, dragFiles:drops.drag,
     setFullscreen(value: boolean) {
       if (closed) return
       fullscreen = value
@@ -412,6 +418,7 @@ export function createWebToolSession(container: HTMLElement, options: WebToolOpt
       if (closed) return
       send({ type: 'dispose' })
       closed = true
+      drops.dispose()
       operation?.controller.abort()
       for (const controller of requests.values()) controller.abort()
       http.dispose()

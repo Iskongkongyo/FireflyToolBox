@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog'
 import AppIcon from './AppIcon.vue'
+import WebToolPreviewPanel from './WebToolPreviewPanel.vue'
 import { nativeWebFiles } from '../services/webToolNativeFiles'
 import ViewportSelect from './ViewportSelect.vue'
 import { cancelWebToolFileOperations, mountWebTool, stopBrowserModule } from '../services/browserModule'
@@ -9,8 +10,11 @@ import { stoppedWebFileStatus, type WebFileStatus } from '../services/webToolFil
 import type { WebToolOptions } from '../services/webToolRuntime'
 import { toolbox, type ModuleDetails, type ModuleManifest, type ModuleSummary } from '../services/toolbox'
 
-const props = defineProps<{ details: ModuleDetails; active: boolean; openFile: WebToolOptions['openFile']; saveFile: WebToolOptions['saveFile']; hashFile?: WebToolOptions['hashFile']; copyText?: WebToolOptions['copyText'] }>()
-const emit = defineEmits<{ close: []; saved: [module: ModuleSummary]; notify: [message: string] }>()
+const props = defineProps<{ details: ModuleDetails; active: boolean; fileDropEnabled?: boolean; openFile: WebToolOptions['openFile']; saveFile: WebToolOptions['saveFile']; hashFile?: WebToolOptions['hashFile']; copyText?: WebToolOptions['copyText'] }>()
+const emit = defineEmits<{
+  close: []; saved: [module: ModuleSummary]; notify: [message: string]
+  'web-preview': [open: boolean]; fullscreen: []; presentation: [action: 'exit' | 'reveal']
+}>()
 const files = ref(Object.entries(props.details.scripts).map(([path, source]) => ({ path, source })))
 const activeIndex = ref(0)
 const activeFile = computed(() => files.value[activeIndex.value])
@@ -26,6 +30,7 @@ const previewCompleted = ref(false)
 const textPreviewOpen = ref(false)
 const textPreviewContainer = ref<HTMLElement | null>(null)
 const webPreviewOpen = ref(false)
+const webPreviewReady = ref(false)
 const webPreviewContainer = ref<HTMLElement | null>(null)
 const webFileStatus = ref<WebFileStatus>({ busy: false, message: '' })
 const webToolId = ref(props.details.manifest.tools.find(tool => tool.ui.kind === 'web')?.id ?? '')
@@ -63,9 +68,11 @@ function cancelPreview() {
   previewBusy.value = false
   if (webPreviewOpen.value) stopBrowserModule()
   webPreviewOpen.value = false
+  webPreviewReady.value = false
   webFileStatus.value = { busy: false, message: '' }
 }
 watch(() => props.active, (active) => { if (!active) { cancelPreview(); textPreviewOpen.value = false } }, { flush: 'sync' })
+watch(webPreviewOpen, open => emit('web-preview', open))
 watch([files, manifestText, previewInput, previewAction, webToolId], () => {
   cancelPreview()
   previewOutput.value = ''
@@ -79,7 +86,13 @@ watch(previewTool, (tool) => {
     previewAction.value = tool.actions[0]?.id ?? ''
   }
 })
-onBeforeUnmount(() => { disposed = true; cancelPreview();void toolbox.discardModuleResources(resourceDraftId).catch(()=>{}) })
+onBeforeUnmount(() => {
+  disposed = true
+  cancelPreview()
+  emit('web-preview', false)
+  void toolbox.discardModuleResources(resourceDraftId).catch(() => {})
+})
+defineExpose({ closeWebPreview: cancelPreview })
 
 function addFile() {
   if (files.value.length >= 16) return
@@ -174,16 +187,30 @@ async function previewWeb() {
     await mountWebTool(webPreviewContainer.value, {
       moduleId: `preview.installed.${manifest.module_id}.${tool.id}`, scriptName: tool.ui.script,
       resourceModuleId: props.details.manifest.module_id, resourceDraftId, resources: manifest.resources, files: nativeWebFiles,
+      fileDropEnabled: props.fileDropEnabled,
       html, css, script, networkHosts: [...manifest.network.hosts],
       timeoutMs: manifest.limits.timeout_ms, inputBytes: manifest.limits.input_bytes, outputBytes: manifest.limits.output_bytes,
       openFile: props.openFile, saveFile: props.saveFile,
       hashFile: props.hashFile, copyText: props.copyText,
       onFileStatus: value => { if (current === revision && !disposed) webFileStatus.value = value },
-      onStopped: () => { if (current === revision && !disposed) webFileStatus.value = stoppedWebFileStatus(webFileStatus.value) },
+      onStopped: () => {
+        if (current !== revision || disposed) return
+        webPreviewReady.value = false
+        webFileStatus.value = stoppedWebFileStatus(webFileStatus.value)
+        emit('presentation', 'exit')
+      },
       onError: value => { if (current === revision && !disposed) previewError.value = value },
+      onPresentation: action => { if (current === revision && !disposed) emit('presentation', action) },
     })
+    if (current === revision && !disposed) webPreviewReady.value = true
   } catch (value) { if (current === revision && !disposed) previewError.value = message(value) }
   finally { if (current === revision) previewBusy.value = false }
+}
+
+async function previewWebFullscreen() {
+  if (!props.active || saving.value || previewBusy.value || !selectedWebTool.value) return
+  if (!webPreviewReady.value) await previewWeb()
+  if (props.active && !disposed && webPreviewReady.value) emit('fullscreen')
 }
 
 async function save() {
@@ -235,20 +262,20 @@ async function save() {
       <div v-if="webTools.length > 1" class="source-web-picker"><label>预览工具<ViewportSelect v-model="webToolId" :options="webTools.map(tool => ({ value: tool.id, label: displayName(tool.name) }))" ariaLabel="选择网页预览工具" :disabled="previewBusy || saving" /></label></div>
     </fieldset>
     <div class="module-studio-detail-actions"><button v-if="previewTool" class="secondary-button" type="button" :disabled="saving || previewBusy" aria-controls="installed-source-text-preview" :aria-expanded="textPreviewOpen" @click="openTextPreview">试运行</button><button v-if="selectedWebTool" class="secondary-button" type="button" :disabled="saving || previewBusy" @click="previewWeb">{{ previewBusy ? '正在运行…' : '预览网页工具' }}</button><button class="secondary-button" type="button" :disabled="saving" @click="emit('close')">取消</button><button class="primary-button" type="submit" :disabled="saving">{{ saving ? '检查并保存中…' : '保存修改' }}</button></div>
-    <section v-if="webPreviewOpen" class="module-studio-preview installed-web-preview" aria-label="网页工具源码预览">
-      <div class="module-studio-preview-heading"><h3>网页预览</h3><button class="text-button" type="button" @click="cancelPreview">关闭预览</button></div>
+    <WebToolPreviewPanel v-if="webPreviewOpen" class="installed-web-preview" aria-label="网页工具源码预览" :open="webPreviewOpen" :disabled="saving || previewBusy" @preview="previewWeb" @fullscreen="previewWebFullscreen" @close="cancelPreview">
       <p>使用当前代码预览，预览数据与已安装工具的数据分开保存。</p>
       <div v-if="webFileStatus.message" class="web-tool-controls"><p class="web-file-status" :class="{ error: webFileStatus.code && webFileStatus.code !== 'FILE_CANCELED' }" role="status">{{ webFileStatus.message }}</p><button v-if="webFileStatus.busy" class="secondary-button" type="button" @click="cancelWebToolFileOperations">取消当前操作</button></div>
       <div ref="webPreviewContainer" class="web-tool-container" :aria-busy="previewBusy" aria-label="工具预览页面"></div>
       <p v-if="previewBusy" class="editor-status" role="status">正在运行预览…</p>
       <p v-if="previewError" class="editor-status error" role="alert">{{ previewError }}</p>
-    </section>
+    </WebToolPreviewPanel>
   </form>
 </template>
 
 <style scoped>
 .installed-source-editor { margin-top: 20px; min-width: 0; }
 fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+.installed-source-editor > .module-hint + fieldset { margin-top: 12px; }
 .source-manifest-label { display: grid; gap: 7px; color: var(--text); font-size: 12px; }
 .source-manifest-label textarea { width: 100%; min-width: 0; padding: 10px; resize: vertical; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: 13px/1.5 Consolas, monospace; }
 
@@ -273,7 +300,6 @@ fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
 .source-preview-panes textarea[readonly] { background: color-mix(in srgb, var(--accent-soft) 35%, var(--surface)); }
 .source-web-picker { margin-top: 18px; }
 .installed-web-preview { min-width: 0; }
-.installed-web-preview .web-tool-container { margin-top: 14px; }
 @media (max-width: 600px) { .source-preview-panes { grid-template-columns: 1fr; } .installed-text-preview { padding: 14px; } }
 
 .editor-status { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -402,6 +402,66 @@ v7 的 `mount` 还提供：
 
 受管理 Worker 的等待队列也最多 128 项，与任务等待队列分别计算。
 
+### PC 文件拖入
+
+支持文件输入的网页工具应将“点击选择”和“拖入文件”接到同一个加载函数。Windows 客户端提供 `files.supportsDrop` 和 `files.onDrop(element, handler, options)`；移动端暂不提供文件拖入。旧客户端的 `supportsDrop` 可能不存在，使用 `if (files?.supportsDrop)` 检测能力，始终保留点击选文件入口，不仅凭 v7 清单或最低应用版本判断支持情况。
+
+Windows 主窗口由宿主管理原生文件拖放，不使用 `dragover/drop`、`event.dataTransfer.files` 或自行拼接本机路径。`onDrop` 只接收用户实际拖到注册区域的文件，不能据此读取任意路径；无需新增文件权限或更改清单格式。
+
+| 参数 / 返回值 | 说明 |
+| --- | --- |
+| `element` | 当前工具文档中的 HTML 元素，可注册多个区域，例如文本对比的左右两侧；嵌套区域优先使用内层。隐藏、禁用、`inert` 或 `aria-disabled="true"` 的区域不接收 |
+| `handler(files)` | 可为异步函数；参数为文件句柄数组，与 `files.openMany()` 的句柄一致，支持 `read/stream/blob/url/close`，不是 DOM `FileList` |
+| `options.extensions` | 默认 `[]` 不筛选；最多 12 个不带点号的小写字母 / 数字后缀，每项 1～10 字符。任一文件不匹配时拒绝整批，仍需验证真实内容 |
+| `options.multiple` | 默认 `false`，只接收一个；`true` 时一次最多 64 个，超量拒绝整批 |
+| `options.signal` | 可选 AbortSignal；取消后注销区域并取消尚未交付的文件接收 |
+| `options.onDrag(active)` | 可选悬停回调，用于高亮可接收区域；离开或放下时传 `false` |
+| `options.onError(error)` | 可选错误回调；省略时由宿主显示错误。`handler` 抛错时回收这批文件句柄 |
+| 返回值 | 注销函数；每个工具最多注册 32 个区域。停止 / 离开工具时自动注销 |
+
+成功交付后由工具持有句柄：使用完调用 `close()`，需要持续音视频预览时可保留到更换输入或清理时关闭。输入大小、活动句柄数、分块和 Blob 读取上限与选文件相同；接收阶段不把整文件载入内存。不要在 `handler` 返回后继续使用已经关闭的句柄。
+
+以下为可直接使用的 TXT 导入示例；HTML 包含 `<section id="drop-zone"><button id="choose" type="button">选择 TXT</button><p id="drop-hint" hidden>或将一个 TXT 文件拖入此区域</p><pre id="text"></pre><p id="status" role="status"></p></section>`，CSS 可添加 `.file-drag-over { outline: 2px dashed var(--accent, #276653); }`：
+
+```js
+export function mount({ files, signal }) {
+  const zone = document.querySelector('#drop-zone');
+  const choose = document.querySelector('#choose');
+  const output = document.querySelector('#text');
+  const status = document.querySelector('#status');
+  const showError = error => { if (!signal.aborted) status.textContent = error.message; };
+  let busy = false;
+  async function load(file) {
+    if (busy) { await file.close(); throw new Error('正在读取，请稍候'); }
+    busy = true;
+    choose.disabled = true;
+    zone.setAttribute('aria-disabled', 'true');
+    try {
+      const blob = await file.blob({ maxBytes: 1048576, signal });
+      const text = await blob.text();
+      if (!signal.aborted) { output.textContent = text; status.textContent = '已载入 ' + file.name; }
+    } finally {
+      await file.close();
+      busy = false;
+      if (!signal.aborted) { choose.disabled = false; zone.removeAttribute('aria-disabled'); }
+    }
+  }
+  choose.onclick = async () => {
+    try {
+      const file = await files.open({ extensions: ['txt'], signal });
+      if (file) await load(file);
+    } catch (error) { showError(error); }
+  };
+  document.querySelector('#drop-hint').hidden = !files?.supportsDrop;
+  const unsubscribe = files?.supportsDrop ? files.onDrop(zone, ([file]) => load(file), {
+    extensions: ['txt'], signal,
+    onDrag: active => zone.classList.toggle('file-drag-over', active),
+    onError: showError,
+  }) : () => {};
+  return unsubscribe;
+}
+```
+
 两种 Blob 接口的来源和额度不同：
 
 | 调用 | 来源与读取方式 | 大小参数 |

@@ -37,6 +37,8 @@ async function fixture(t, width) {
       async invoke(command, args) {
         if (['list_tools', 'list_favorites', 'list_recent_tools', 'list_custom_tools', 'list_websites', 'list_modules'].includes(command)) return []
         if (command === 'plugin:clipboard-manager|write_text') { if (window.copyShouldFail) throw new Error('denied'); window.copiedSkill = args.text; return }
+        if (command === 'plugin:dialog|save') return 'preview.fftool'
+        if (command === 'export_module_draft_file') { window.exportedDraft = args; return }
         if (command === 'desktop_close_behavior') return 'tray'
         if (command === 'desktop_autostart_enabled') return false
         return null
@@ -55,13 +57,32 @@ async function fixture(t, width) {
 for (const width of [320, 390, 1280]) test(`guide opens as a page, returns to its draft, and copies complete source at ${width}px`, async t => {
   const f = await fixture(t, width)
   if (width === 320) await f.page.evaluate(() => document.documentElement.style.setProperty('--app-font-scale', '1.25'))
-  const row = f.panel.locator('.module-create-title-row'), title = f.panel.locator('#studio-create-title'), view = f.page.getByRole('button', { name: '查看SKILL', exact: true }), fresh = row.getByRole('button', { name: '新建工具', exact: true })
-  const [heading, viewBox, freshBox, rowBox] = await Promise.all([title.boundingBox(), view.boundingBox(), fresh.boundingBox(), row.boundingBox()])
-  const center = box => box.y + box.height / 2
-  assert(Math.abs(center(heading) - center(viewBox)) < 3)
-  assert(Math.abs(center(heading) - center(freshBox)) < 3)
-  assert(viewBox.x >= heading.x + heading.width)
-  assert(Math.abs(freshBox.x + freshBox.width - (rowBox.x + rowBox.width)) < 2, JSON.stringify({ heading, viewBox, freshBox, rowBox }))
+  const view = f.page.getByRole('button', { name: '编写指南', exact: true })
+  assert.equal(await view.isVisible(), true)
+  const toolbar = f.panel.locator('.module-create-title-row')
+  const save = toolbar.getByRole('button', { name: '保存工具', exact: true })
+  if (width >= 600) {
+    assert.equal(await save.isVisible(), true)
+    assert((await view.boundingBox()).x > (await f.panel.locator('#studio-create-title').boundingBox()).x)
+  } else {
+    assert.equal(await f.page.getByRole('button', { name: '更多创建操作' }).count(), 0)
+    assert.equal(await f.page.locator('.top-actions').getByRole('button', { name: '编写指南' }).locator('svg').count(), 1)
+    assert.equal(await f.panel.locator('.studio-type-heading').getByRole('button', { name: '新建工具' }).locator('svg').count(), 1)
+    const footer = f.page.locator('.studio-create-actions')
+    const exportButton = footer.getByRole('button', { name: '导出 .fftool' })
+    assert.equal(await exportButton.isVisible(), true)
+    assert.equal(await exportButton.locator('svg').count(), 1)
+    assert.equal(await exportButton.locator('span').isVisible(), width !== 320)
+    await f.panel.locator('.studio-template-heading').getByRole('status').filter({ hasText: '草稿已自动保存' }).waitFor()
+    await exportButton.click()
+    await f.page.waitForFunction(() => window.exportedDraft?.path === 'preview.fftool')
+    assert.equal(await f.page.evaluate(() => window.exportedDraft.manifest.name['zh-CN']), '保留创建草稿')
+    if (width === 320) {
+      await f.page.locator('#studio-step-preview').click()
+      assert.equal(await exportButton.locator('span').isVisible(), true)
+      await f.page.locator('#studio-step-info').click()
+    }
+  }
   assert.equal(await f.page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
   await f.page.screenshot({ path: path.join(directory, `creator-${width}.png`) })
   await view.click()
@@ -101,7 +122,7 @@ test('leaving during guide loading cannot reopen it when Markdown finishes loadi
   const gate = new Promise(resolve => { release = resolve })
   t.after(() => release())
   await f.page.route('**/markdown-it-*.js', async route => { await gate; await route.continue() })
-  await f.page.getByRole('button', { name: '查看SKILL', exact: true }).click()
+  await f.page.getByRole('button', { name: '编写指南', exact: true }).click()
   await f.page.getByRole('status').filter({ hasText: '正在加载工具编写指南' }).waitFor()
   await f.page.evaluate(() => window.dispatchEvent(new Event('firefly:native-back')))
   await f.panel.waitFor(); release()

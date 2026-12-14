@@ -19,6 +19,7 @@ async function capture(name) {
   await writeFile(path.join(directory, name), Buffer.from(shot.data, 'base64'))
 }
 async function open() {
+  await wait(() => !!document.getElementById('open-tool-author-skill')?.getClientRects().length)
   await client.evaluate(() => document.getElementById('open-tool-author-skill').click())
   await wait(() => !!document.querySelector('.tool-author-skill-content h1'))
 }
@@ -34,17 +35,15 @@ try {
   await wait(() => !!document.getElementById('studio-tab-create'))
   await client.evaluate(() => document.getElementById('studio-tab-create').click())
   await creator(); await wait(() => !document.querySelector('.module-studio-panel-stage.panel-stage-settling'))
-  await wait(() => { const row = document.querySelector('.module-create-title-row')?.getBoundingClientRect(); return row && row.left >= 0 && row.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth })
-  await check('creator title and both actions share one row with the actions at the right edge', async () => {
+  await wait(() => { const row = document.querySelector('.module-create-title-row, .studio-create-steps')?.getBoundingClientRect(); return row && row.left >= 0 && row.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth })
+  await check('the creator keeps draft controls accessible at the current width', async () => {
     const layout = await client.evaluate(() => {
-      const row = document.querySelector('.module-create-title-row').getBoundingClientRect(), title = document.getElementById('studio-create-title').getBoundingClientRect()
-      const buttons = [...document.querySelectorAll('.module-studio-heading-actions button')].map(button => ({ text: button.textContent, rect: button.getBoundingClientRect().toJSON() }))
+      const mobile = document.documentElement.dataset.appLayout === 'mobile'
+      const save = document.querySelector('button[type="submit"][form="studio-panel-create"]')
       window.skillPageTest.form = JSON.stringify([...document.querySelectorAll('#studio-panel-create input, #studio-panel-create textarea, #studio-panel-create select')].map(node => [node.value, node.checked]))
-      return { row: row.toJSON(), title: title.toJSON(), buttons, overflow: document.documentElement.scrollWidth > innerWidth }
+      return { mobile, hasDesktopSave: !!save.closest('.module-create-title-row'), overflow: document.documentElement.scrollWidth > innerWidth }
     })
-    assert.equal(layout.buttons[0].text, '查看SKILL'); assert.equal(layout.buttons[1].text, '新建工具')
-    for (const button of layout.buttons) assert(Math.abs(button.rect.y + button.rect.height / 2 - layout.title.y - layout.title.height / 2) < 3)
-    assert(Math.abs(layout.buttons[1].rect.right - layout.row.right) < 2)
+    assert.equal(layout.hasDesktopSave, !layout.mobile)
     assert.equal(layout.overflow, false)
     await capture('creator.png')
   })

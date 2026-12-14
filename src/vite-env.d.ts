@@ -27,6 +27,7 @@ interface Window {
   FireflyInsets?: {
     top(): number
     bottom(): number
+    keyboardBottom?(): number
     cutoutTop?(): number
     cutoutRight?(): number
   }

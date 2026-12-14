@@ -28,10 +28,15 @@ test('startup state is ready before synchronous inset and shortcut adapters are 
   await ready
   assert.equal(f.window.FireflyInsets.top(), 24)
   assert.equal(f.window.FireflyInsets.bottom(), 16)
+  assert.equal(f.window.FireflyInsets.keyboardBottom(), 0)
   assert.equal(f.window.FireflyShortcutLaunch.hasPendingLaunch(), true)
   f.events.get('firefly:insets')({detail:{top:31,bottom:0}})
   assert.equal(f.window.FireflyInsets.top(), 31)
   assert.equal(f.window.FireflyInsets.bottom(), 0)
+  f.events.get('firefly:insets')({detail:{top:31,bottom:0,keyboardBottom:327}})
+  assert.equal(f.window.FireflyInsets.keyboardBottom(), 327)
+  f.events.get('firefly:insets')({detail:{top:31,bottom:0,keyboardBottom:0}})
+  assert.equal(f.window.FireflyInsets.keyboardBottom(), 0)
   assert.equal(f.timers.size, 0)
 })
 

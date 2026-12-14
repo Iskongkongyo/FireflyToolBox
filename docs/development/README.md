@@ -57,6 +57,7 @@ npm run test:website-blob
 npm run test:web-tool
 npm run test:web-tool-budget:browser
 npm run test:web-tool-files:browser
+npm run test:web-tool-drop:browser
 npm run test:web-tool-services
 npm run test:web-tool-services:browser
 npm run test:module-capacity
@@ -66,6 +67,8 @@ npm run test:mobile-ripples:browser
 npm run test:image-inputs
 npm run test:ppocr
 ```
+
+PC 网页工具拖放的浏览器回归覆盖区域定位、缩放、格式 / 数量 / 大小限制、句柄回收及 SKILL 示例。运行 `npm run test:web-tool-drop:windows` 会编译独立标识和 WebView 数据目录的 Windows 测试客户端，再注入 Tauri 拖放事件，以真实 WebView2 和 Rust 文件读取验证正式工具、两种工作台预览、内置文本对比及原有 `.fftool` / `.url` 导入；这不等同于操作系统鼠标拖动测试。临时工具在结束时移除，记录位于 `target-check/web-tool-drop/`。
 
 连接专用模拟器和真机后，可运行 `npm run test:device-sync:device` 检查保存确认及原生加密同步。模拟器作为发送端，接收端只导入临时测试工具的数据；连接通过 ADB 转发，不用于验证 Wi-Fi 可达性。
 

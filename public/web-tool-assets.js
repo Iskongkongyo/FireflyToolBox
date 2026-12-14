@@ -1,5 +1,5 @@
 // Scoped resource and streaming file API. Installed only inside the tool sandbox.
-window.FireflyWebToolAssets = (id, send, signal, declared, filesAvailable, createWorker) => {
+window.FireflyWebToolAssets = (id, send, signal, declared, filesAvailable, createWorker, fileDropAvailable = false) => {
   const pending = new Map(), blobs = new Map(), urls = new Map()
   let sequence = 0, stopped = false
   const chunkSize = 1024 * 1024
@@ -147,7 +147,10 @@ window.FireflyWebToolAssets = (id, send, signal, declared, filesAvailable, creat
     }
     return Object.freeze(output)
   }
+  const drop = window.FireflyWebToolDrop?.({ id,send,signal,available:fileDropAvailable,request,reader })
   const files = Object.freeze({
+    supportsDrop: drop?.supported === true,
+    onDrop: (...args) => drop?.onDrop(...args) ?? (() => {}),
     async open(options = {}) {
       if (!filesAvailable) throw error('FILE_UNAVAILABLE','此环境不支持文件句柄。')
       const values = await request('open',{extensions:options.extensions ?? [],multiple:false},options.signal)
@@ -171,6 +174,7 @@ window.FireflyWebToolAssets = (id, send, signal, declared, filesAvailable, creat
   }
   function dispose() {
     if(stopped)return;stopped=true
+    drop?.dispose()
     window.removeEventListener('message',onMessage)
     for(const item of pending.values()){item.finish();item.reject(error('FILE_CANCELED','网页工具已停止。'))}
     pending.clear()

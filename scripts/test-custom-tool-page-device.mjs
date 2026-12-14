@@ -22,8 +22,8 @@ async function field(selector, value) {
 }
 async function choose(label, option) {
   await click(label)
-  await wait(option => [...document.querySelectorAll('[role=option]')].some(button => button.textContent.trim() === option), option)
-  await client.evaluate(option => [...document.querySelectorAll('[role=option]')].find(button => button.textContent.trim() === option).click(), option)
+  await wait(option => [...document.querySelectorAll('[role=option]')].some(button => (button.getAttribute('aria-label') ?? button.textContent.trim()) === option), option)
+  await client.evaluate(option => [...document.querySelectorAll('[role=option]')].find(button => (button.getAttribute('aria-label') ?? button.textContent.trim()) === option).click(), option)
 }
 async function check(title, run) { await run(); report.checks.push(title); console.log('PASS:', title) }
 async function capture(filename) { const shot = await client.call('Page.captureScreenshot', { format: 'png' }); await writeFile(path.join(directory, filename), Buffer.from(shot.data, 'base64')) }
@@ -52,16 +52,23 @@ try {
     assert.equal(await client.evaluate(() => document.getElementById('custom-name').value), '')
   })
   await check('metadata, eight-step limit, ordering and narrow-screen layout work on the page', async () => {
+    await client.evaluate(() => document.querySelector('.automation-identity .workspace-disclosure:last-child').open = true)
     await field('#custom-name', name); await field('#custom-description', '真实界面创建并运行'); await field('#custom-tags', '文本，测试,文本')
-    await choose('第 1 步工具', '大小写转换'); await field('.custom-step select', 'upper')
-    await choose('选择内置图标', '代码')
+    await choose('第 1 步工具', '大小写转换')
+    await client.evaluate(() => {
+      const step = document.querySelector('.custom-step')
+      const select = step.querySelector('select')
+      if (select) { select.value = 'upper'; select.dispatchEvent(new Event('change', { bubbles: true })) }
+      else [...step.querySelectorAll('.automation-segments button')].find(button => button.textContent.trim() === '转大写').click()
+    })
+    await click('编辑自动化图标'); await choose('选择内置图标', '代码')
     await click('添加步骤'); await choose('第 2 步工具', 'Base64 编解码')
-    await click('上移第 2 步'); await click('下移第 1 步')
+    await click('第 2 步更多操作'); await click('上移第 2 步'); await click('第 1 步更多操作'); await click('下移第 1 步')
     for (let count = 2; count < 8; count++) await click('添加步骤')
-    assert.equal(await client.evaluate(() => [...document.querySelectorAll('button')].find(button => button.textContent.trim() === '添加步骤').disabled), true)
+    assert.equal(await client.evaluate(() => [...document.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === '添加步骤').disabled), true)
     await client.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
     assert.equal(await client.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
-    for (let count = 8; count > 2; count--) await click(`删除第 ${count} 步`)
+    for (let count = 8; count > 2; count--) { await click(`第 ${count} 步更多操作`); await click(`删除第 ${count} 步`) }
     await capture('creator.png')
   })
   await check('the real save persists metadata and both steps, and the created automation executes', async () => {
@@ -86,6 +93,7 @@ try {
   await check('editing updates the same record and returns to its tool, then back to tool management', async () => {
     await click('编辑自动化工具'); await wait(() => !!document.getElementById('custom-name'))
     assert.equal(await client.evaluate(() => document.getElementById('custom-name').value), name)
+    await client.evaluate(() => document.querySelector('.automation-identity .workspace-disclosure:last-child').open = true)
     await field('#custom-description', '已通过独立编辑页更新')
     await click('保存工具'); await editor()
     assert.equal((await client.invoke('list_custom_tools')).find(tool => tool.id === id).description, '已通过独立编辑页更新')
@@ -97,6 +105,7 @@ try {
     await click('更多工具操作'); await click('编辑工具')
     await client.evaluate(name => [...document.querySelectorAll('.all-tool-item')].find(button => button.textContent.includes(name)).click(), name)
     await wait(() => !!document.getElementById('custom-name'))
+    await client.evaluate(() => document.querySelector('.automation-identity .workspace-disclosure:last-child').open = true)
     await field('#custom-description', '管理入口更新成功')
     await click('保存工具'); await wait(() => !!document.getElementById('open-custom-tool'))
     assert.equal((await client.invoke('list_custom_tools')).find(tool => tool.id === id).description, '管理入口更新成功')

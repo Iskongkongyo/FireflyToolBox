@@ -9,6 +9,16 @@ defineProps<{ name: string; filled?: boolean }>()
     <template v-else-if="name === 'notification'"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></template>
     <template v-else-if="name === 'automation' || name === 'module-automation'"><circle cx="5" cy="5" r="2"/><circle cx="19" cy="12" r="2"/><circle cx="5" cy="19" r="2"/><path d="M7 5h5a4 4 0 0 1 4 4v1M7 19h5a4 4 0 0 0 4-4v-1M7 12h5"/></template>
     <template v-else-if="name === 'more-vertical'"><circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/></template>
+    <template v-else-if="name === 'more-horizontal'"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/></template>
+    <template v-else-if="name === 'copy'"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/></template>
+    <template v-else-if="name === 'clipboard'"><rect x="6" y="4.5" width="12" height="16" rx="2"/><path d="M9 4.5v-.7c0-.7.6-1.3 1.3-1.3h3.4c.7 0 1.3.6 1.3 1.3v.7M9 11h6M9 15h4"/></template>
+    <template v-else-if="name === 'play'"><path d="M8 5.5v13l10.5-6.5Z"/></template>
+    <template v-else-if="name === 'export'"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></template>
+    <template v-else-if="name === 'import'"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></template>
+    <template v-else-if="name === 'expand'"><path d="M14 4h6v6M10 20H4v-6M20 4l-6.5 6.5M4 20l6.5-6.5"/></template>
+    <template v-else-if="name === 'chevron-down'"><path d="m6 9 6 6 6-6"/></template>
+    <template v-else-if="name === 'plus'"><path d="M12 5v14M5 12h14"/></template>
+    <template v-else-if="name === 'spark'"><path d="m12 4 1.8 4.6 4.7 1.4-4.7 1.6L12 16l-1.8-4.4L5.5 10l4.7-1.4Z"/></template>
     <template v-else-if="name === 'invert-selection'"><path d="M4 8V4h4m8 0h4v4m0 8v4h-4m-8 0H4v-4"/><path d="M7 17h10V7z" fill="currentColor" stroke="none"/></template>
     <template v-else-if="name === 'sync'"><path d="M20 7a8 8 0 0 0-13-3L3 8m0-5v5h5M4 17a8 8 0 0 0 13 3l4-4m0 5v-5h-5"/></template>
     <template v-else-if="name === 'edit'"><path d="m16 3 5 5L9 20l-6 1 1-6zM13.5 5.5l5 5" stroke-width="2.8"/></template>
